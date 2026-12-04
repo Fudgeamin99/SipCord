@@ -1,7 +1,7 @@
 # SipCord for a NAS (UGREEN, Synology, QNAP, Unraid...) or any Docker "paste a compose file" screen.
 # No .env file and no build step: it pulls ready-made images.
 #
-# 1. Change the five values in SETTINGS below. Nothing else needs editing.
+# 1. Change the six values in SETTINGS below. Nothing else needs editing.
 # 2. Make each secret long and random, e.g. from a password manager (letters and numbers only).
 # 3. On your router, forward these ports to the NAS:
 #      TCP 80, 443, 7881   UDP 50000-50200   TCP+UDP 3478   UDP 49160-49200
@@ -48,7 +48,7 @@ services:
           port_range_end: 50200
           use_external_ip: true
         redis:
-          address: 127.0.0.1:6379
+          address: 127.0.0.1:6390
         webhook:
           api_key: sipcord
           urls: [http://127.0.0.1:4000/api/livekit/webhook]
@@ -61,7 +61,7 @@ services:
         api_secret: "$${VOICE_SECRET}"
         ws_url: ws://127.0.0.1:7880
         redis:
-          address: 127.0.0.1:6379
+          address: 127.0.0.1:6390
         sip_port: 5060
         rtp_port: 10000-10200
         use_external_ip: true
@@ -140,7 +140,7 @@ services:
     image: redis:7-alpine
     restart: unless-stopped
     network_mode: host
-    command: ["redis-server", "--bind", "127.0.0.1", "--protected-mode", "yes"]
+    command: ["redis-server", "--port", "6390", "--bind", "127.0.0.1", "--protected-mode", "yes"]
 
   livekit:
     image: livekit/livekit-server:v1.9
