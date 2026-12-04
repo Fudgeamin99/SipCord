@@ -89,6 +89,51 @@ describe('SipCord API', () => {
     expect(history.body.messages.at(-1).content).toBe('hello bob');
   });
 
+  it('posts a join message, and handles replies, reactions, edits, pins and deletes', async () => {
+    const [sa, sb] = [await socketFor(alice.token), await socketFor(bob.token)];
+    const general = server.channels.find((c: any) => c.kind === 'text');
+    const history = (await api(`/api/channels/${general.id}/messages`, { token: alice.token })).body.messages;
+    expect(history.some((m: any) => m.kind === 'join' && m.author.id === bob.user.id)).toBe(true);
+
+    const first = history.at(-1);
+    const gotReply = next<any>(sa, 'message:new');
+    expect((await sb.emitWithAck('message:send', { channelId: general.id, content: 'replying', replyToId: first.id })).ok).toBe(true);
+    const reply = await gotReply;
+    expect(reply.replyTo.id).toBe(first.id);
+
+    // Reactions: emoji only, toggled per person
+    expect((await sb.emitWithAck('message:react', { messageId: first.id, emoji: 'hello', on: true })).ok).toBe(false);
+    const reacted = next<any>(sa, 'message:updated');
+    expect((await sb.emitWithAck('message:react', { messageId: first.id, emoji: '👍', on: true })).ok).toBe(true);
+    expect((await reacted).reactions).toEqual([{ emoji: '👍', userIds: [bob.user.id] }]);
+    const unreacted = next<any>(sa, 'message:updated');
+    await sb.emitWithAck('message:react', { messageId: first.id, emoji: '👍', on: false });
+    expect((await unreacted).reactions).toEqual([]);
+
+    // Only the author edits
+    expect((await sb.emitWithAck('message:edit', { messageId: first.id, content: 'hacked' })).ok).toBe(false);
+    const edited = next<any>(sb, 'message:updated');
+    expect((await sa.emitWithAck('message:edit', { messageId: first.id, content: 'hello bob!' })).ok).toBe(true);
+    expect((await edited).editedAt).toBeTruthy();
+
+    // Only the owner/admins pin in a group
+    expect((await sb.emitWithAck('message:pin', { messageId: first.id, pinned: true })).ok).toBe(false);
+    expect((await sa.emitWithAck('message:pin', { messageId: first.id, pinned: true })).ok).toBe(true);
+    const pins = await api(`/api/channels/${general.id}/pins`, { token: bob.token });
+    expect(pins.body.messages.map((m: any) => m.id)).toEqual([first.id]);
+
+    // Bob can't delete Alice's message; Alice (owner) can delete Bob's
+    expect((await sb.emitWithAck('message:delete', { messageId: first.id })).ok).toBe(false);
+    const deleted = next<any>(sb, 'message:deleted');
+    expect((await sa.emitWithAck('message:delete', { messageId: reply.id })).ok).toBe(true);
+    expect((await deleted).messageId).toBe(reply.id);
+  });
+
+  it('keeps GIFs off when no GIF key is set', async () => {
+    expect((await api('/api/features', { token: alice.token })).body).toEqual({ gifs: false });
+    expect((await api('/api/gifs?q=cat', { token: alice.token })).status).toBe(404);
+  });
+
   it('rings, accepts and relays signaling for a direct call', async () => {
     const [sa, sb] = [await socketFor(alice.token), await socketFor(bob.token)];
     const incoming = next<any>(sb, 'call:incoming');

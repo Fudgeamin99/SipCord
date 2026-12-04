@@ -244,6 +244,10 @@ The **Release** workflow (`.github/workflows/release.yml`) attaches:
 The desktop app downloads new releases from GitHub and offers *Restart to update*. It also checks on launch and every 4 hours.
 The web app notices a newer deployment (`version.json`) and shows an *Update now* bar. Installers are unsigned for now, so Windows and macOS show a warning on first install. Add code-signing certificates as repository secrets to remove it; macOS auto-update needs a signed app.
 
+## GIFs
+
+The GIF button in chat searches [KLIPY](https://partner.klipy.com) (Google's Tenor API closed to other apps on 30 June 2026). Get a free API key there and set `KLIPY_API_KEY` on the server (`gif_key` in the NAS compose file). Searches go through your SipCord server, so the key stays private and people's IP addresses aren't sent to KLIPY with what they searched. Without a key, the GIF button is hidden.
+
 ## Connecting your SBC or PBX
 
 Each user enters their own account in **Settings → Voice & calling**:

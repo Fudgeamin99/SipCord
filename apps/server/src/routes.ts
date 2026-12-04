@@ -6,7 +6,8 @@ import { DUMMY_HASH, checkPassword, hashPassword, isOperatorEmail, requireUser, 
 import { registerOperatorRoutes, signupsOpen } from './operator';
 import { channelForUser, isMember, roleIn, sharesSpace } from './access';
 import { db } from './db';
-import { toChannel, toMessage, toPublicUser } from './mappers';
+import { MESSAGE_INCLUDE, toChannel, toMessage, toPublicUser } from './mappers';
+import { searchGifs } from './gifs';
 import { iceServersFor } from './turn';
 import type { Realtime } from './realtime';
 import { newSipKey } from './voiceBridge';
@@ -315,6 +316,12 @@ export function registerRoutes(app: FastifyInstance, rt: Realtime) {
         const user = await db.user.findUniqueOrThrow({ where: { id: req.userId } });
         rt.toServer(server.id, 'member:joined', { serverId: server.id, user: { ...toPublicUser(user), role: 'member' } });
         rt.joinServerRoom(req.userId, server.id);
+        // "<name> just showed up!" in the group's first text channel, with a Wave button.
+        const first = await db.channel.findFirst({ where: { serverId: server.id, kind: 'text' }, orderBy: { position: 'asc' }, include: { participants: true } });
+        if (first) {
+          const msg = await db.message.create({ data: { channelId: first.id, authorId: req.userId, content: 'joined', kind: 'join' }, include: MESSAGE_INCLUDE });
+          rt.deliver(first, 'message:new', toMessage(msg));
+        }
       }
       return { server: await serverDetail(server.id) };
     });
@@ -328,11 +335,35 @@ export function registerRoutes(app: FastifyInstance, rt: Realtime) {
         const before = req.query.before ? new Date(req.query.before) : undefined;
         const rows = await db.message.findMany({
           where: { channelId: channel.id, ...(before && !isNaN(+before) ? { createdAt: { lt: before } } : {}) },
-          include: { author: true },
+          include: MESSAGE_INCLUDE,
           orderBy: { createdAt: 'desc' },
           take: 50,
         });
         return { messages: rows.reverse().map(toMessage) };
+      },
+    );
+
+    auth.get<{ Params: { id: string } }>('/api/channels/:id/pins', async (req, reply) => {
+      const channel = await channelForUser(req.userId, req.params.id);
+      if (!channel || channel.kind === 'voice') return reply.code(404).send({ error: 'Channel not found.' });
+      const rows = await db.message.findMany({ where: { channelId: channel.id, pinned: true }, include: MESSAGE_INCLUDE, orderBy: { createdAt: 'desc' }, take: 50 });
+      return { messages: rows.map(toMessage) };
+    });
+
+    // ---- GIFs ------------------------------------------------------------------
+    auth.get('/api/features', async () => ({ gifs: !!config.gifApiKey }));
+
+    auth.get<{ Querystring: { q?: string; page?: string } }>(
+      '/api/gifs',
+      { config: { rateLimit: { max: 60, timeWindow: '1 minute' } } },
+      async (req, reply) => {
+        if (!config.gifApiKey) return reply.code(404).send({ error: 'GIFs are not set up on this server.' });
+        try {
+          return await searchGifs(String(req.query.q ?? ''), Number(req.query.page) || 1);
+        } catch (e) {
+          req.log.warn({ err: (e as Error).message }, 'gif search failed');
+          return reply.code(502).send({ error: 'GIF search is not available right now.' });
+        }
       },
     );
 

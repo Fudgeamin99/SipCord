@@ -19,6 +19,7 @@ import { UpdateBanner } from './UpdateBanner';
 import { ContextMenu, GroupSettingsModal, NicknameModal, type MenuItem } from './Menus';
 import { isMutedNow, loadChatPrefs, saveChatPrefs, type ChatPrefs } from '../lib/settings';
 import { wipeAssigned } from '../lib/settings';
+import { takeDueReminders, type SavedMessage } from '../lib/saved';
 
 export type View =
   | { kind: 'server'; serverId: string; channelId: string | null }
@@ -59,6 +60,10 @@ export function Shell({ me, isOperator, onMeChange, onSignOut }: { me: PublicUse
     return () => clearInterval(t);
   }, []);
   const [groupSettings, setGroupSettings] = useState<string | null>(null);
+  const [features, setFeatures] = useState({ gifs: false });
+  const [showMembers, setShowMembers] = useState(() => localStorage.getItem('sipcord.hideMembers') !== '1');
+  /** Message to scroll to after following a message link */
+  const [highlight, setHighlight] = useState<string | null>(null);
   const viewRef = useRef(view);
   viewRef.current = view;
   const meRef = useRef(me);
@@ -93,6 +98,7 @@ export function Shell({ me, isOperator, onMeChange, onSignOut }: { me: PublicUse
         api<{ iceServers: RTCIceServer[] }>('/api/ice'),
         api<{ bridge: boolean; sip: boolean }>('/api/voice/config').catch(() => ({ bridge: false, sip: false })),
       ]);
+      api<{ gifs: boolean }>('/api/features').then((f) => setFeatures({ gifs: !!f.gifs })).catch(() => {});
       calls.setVoiceBridge(voiceCfg);
       setServers(s.servers);
       setDms(d.dms);
@@ -129,8 +135,9 @@ export function Shell({ me, isOperator, onMeChange, onSignOut }: { me: PublicUse
     const go = async () => {
       const h = location.hash;
       const inv = /^#invite\/([\w-]+)$/.exec(h);
-      const ch = /^#c\/([\w-]+)\/([\w-]+)$/.exec(h);
-      if (!inv && !ch) return;
+      const ch = /^#c\/([\w-]+)\/([\w-]+)(?:\/([\w-]+))?$/.exec(h);
+      const dm = /^#d\/([\w-]+)(?:\/([\w-]+))?$/.exec(h);
+      if (!inv && !ch && !dm) return;
       history.replaceState(null, '', location.pathname + location.search);
       try {
         if (inv) {
@@ -148,6 +155,10 @@ export function Shell({ me, isOperator, onMeChange, onSignOut }: { me: PublicUse
           const detail = await loadServer(ch[1]);
           const c = detail.channels.find((x) => x.id === ch[2]);
           setView({ kind: 'server', serverId: detail.id, channelId: c?.id ?? detail.channels.find((x) => x.kind === 'text')?.id ?? null });
+          setHighlight(c && ch[3] ? ch[3] : null);
+        } else if (dm) {
+          setView({ kind: 'dms', channelId: dm[1] });
+          setHighlight(dm[2] ?? null);
         }
       } catch (e) {
         alert((e as Error).message);
@@ -232,6 +243,20 @@ export function Shell({ me, isOperator, onMeChange, onSignOut }: { me: PublicUse
         return list;
       });
     });
+    on('message:updated', (m: Message) =>
+      setMessages((all) => {
+        const list = all[m.channelId];
+        if (!list) return all;
+        return { ...all, [m.channelId]: list.map((x) => (x.id === m.id ? m : x.replyTo?.id === m.id ? { ...x, replyTo: { id: m.id, author: m.author, content: m.content.slice(0, 200) } } : x)) };
+      }),
+    );
+    on('message:deleted', ({ channelId, messageId }: { channelId: string; messageId: string }) =>
+      setMessages((all) => {
+        const list = all[channelId];
+        if (!list) return all;
+        return { ...all, [channelId]: list.filter((x) => x.id !== messageId).map((x) => (x.replyTo?.id === messageId ? { ...x, replyTo: null } : x)) };
+      }),
+    );
     on('typing', ({ channelId, user }: { channelId: string; user: PublicUser }) => setTyping((t) => ({ ...t, [channelId]: { name: user.displayName, until: Date.now() + 4000 } })));
     on('channel:updated', (c: Channel) =>
       setDetails((d) => (c.serverId && d[c.serverId] ? { ...d, [c.serverId]: { ...d[c.serverId], channels: d[c.serverId].channels.map((x) => (x.id === c.id ? c : x)) } } : d)),
@@ -272,6 +297,30 @@ export function Shell({ me, isOperator, onMeChange, onSignOut }: { me: PublicUse
 
   const detailsRef = useRef(details);
   detailsRef.current = details;
+
+  // Reminders set from a message's menu (kept on this device).
+  useEffect(() => {
+    const check = () => {
+      for (const r of takeDueReminders()) {
+        const text = `Reminder: ${r.author} in ${r.where}: "${r.content.slice(0, 80)}"`;
+        calls.notify(text);
+        if ('Notification' in window && Notification.permission === 'granted') {
+          const n = new Notification('SipCord reminder', { body: `${r.author}: ${r.content.slice(0, 120)}`, tag: `rem-${r.id}` });
+          n.onclick = () => {
+            window.focus();
+            openSaved(r);
+          };
+        }
+      }
+    };
+    check();
+    const t = setInterval(check, 20_000);
+    return () => clearInterval(t);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const openSaved = (s: SavedMessage) => {
+    location.hash = s.serverId ? `c/${s.serverId}/${s.channelId}/${s.id}` : `d/${s.channelId}/${s.id}`;
+  };
 
   // Clear stale typing indicators
   useEffect(() => {
@@ -517,12 +566,35 @@ export function Shell({ me, isOperator, onMeChange, onSignOut }: { me: PublicUse
             onLoad={() => loadMessages(channel.id)}
             onCall={dmPeer ? () => calls.callUser(dmPeer, online.has(dmPeer.id), channel.id) : undefined}
             canCall={!callState.call}
+            where={channel.kind === 'dm' ? `Direct message with ${dmPeer?.displayName ?? 'someone'}` : `#${channel.name} in ${server?.name ?? 'a group'}`}
+            canPin={channel.kind === 'dm' || ['owner', 'admin'].includes(server?.members.find((m) => m.id === me.id)?.role ?? '')}
+            canModerate={channel.kind !== 'dm' && ['owner', 'admin'].includes(server?.members.find((m) => m.id === me.id)?.role ?? '')}
+            gifs={features.gifs}
+            forwardTargets={[
+              ...Object.values(details).flatMap((g) => g.channels.filter((c) => c.kind === 'text').map((c) => ({ id: c.id, label: c.name, group: g.name, dm: false }))),
+              ...dms.map((d) => ({ id: d.id, label: d.participants?.find((p) => p.id !== me.id)?.displayName ?? 'Direct message', group: 'Direct messages', dm: true })),
+            ]}
+            highlight={highlight}
+            onHighlighted={() => setHighlight(null)}
+            onMarkUnread={() => {
+              const id = channel.id;
+              setUnread((u) => new Set(u).add(id));
+            }}
+            onOpenSaved={openSaved}
+            onBellMenu={channel.kind === 'text' && channel.serverId ? (x, y) => openChannelMenu(channel, x, y) : undefined}
+            membersShown={showMembers}
+            onToggleMembers={channel.kind === 'text' && server ? () => {
+              setShowMembers((v) => {
+                localStorage.setItem('sipcord.hideMembers', v ? '1' : '0');
+                return !v;
+              });
+            } : undefined}
           />
         ) : (
           <Empty hasServers={servers.length > 0} onAdd={() => setModal('add-server')} />
         )}
       </main>
-      {server && view.kind === 'server' && channel?.kind === 'text' && (
+      {server && view.kind === 'server' && channel?.kind === 'text' && showMembers && (
         <MemberList data={data} server={server} onMessage={openDmWith} voiceRooms={callState.voiceRooms} />
       )}
       </>

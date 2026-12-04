@@ -19,3 +19,13 @@ export const Headphones = ({ size = 18, off = false }: P & { off?: boolean }) =>
 export const Plus = ({ size = 18 }: P) => svg(size, <path d="M12 5v14M5 12h14" />);
 export const HangUp = ({ size = 20 }: P) => svg(size, <path d="M3 15c5-5 13-5 18 0l-2.5 2.5-3.5-1.5v-3a10 10 0 0 0-6 0v3L5.5 17.5z" />);
 export const Shield = ({ size = 18 }: P) => svg(size, <><path d="M12 3 4 6v6c0 5 3.5 8 8 9 4.5-1 8-4 8-9V6z" /><path d="m9 12 2 2 4-4" /></>);
+export const Smile = ({ size = 18 }: P) => svg(size, <><circle cx="12" cy="12" r="9" /><path d="M8.5 14a4 4 0 0 0 7 0M9 9.5h.01M15 9.5h.01" /></>);
+export const Reply = ({ size = 18 }: P) => svg(size, <path d="M10 8 5 12l5 4M5 12h9a5 5 0 0 1 5 5v1" />);
+export const Forward = ({ size = 18 }: P) => svg(size, <path d="m14 8 5 4-5 4M19 12h-9a5 5 0 0 0-5 5v1" />);
+export const More = ({ size = 18 }: P) => svg(size, <><circle cx="5" cy="12" r="1" /><circle cx="12" cy="12" r="1" /><circle cx="19" cy="12" r="1" /></>);
+export const Pin = ({ size = 18 }: P) => svg(size, <path d="M9 4h6l-1 6 3 3H7l3-3zM12 13v8" />);
+export const Bell = ({ size = 18 }: P) => svg(size, <path d="M6 16V11a6 6 0 0 1 12 0v5l2 2H4zM10 21h4" />);
+export const Users = ({ size = 18 }: P) => svg(size, <><circle cx="9" cy="8" r="3.5" /><path d="M2.5 20a6.5 6.5 0 0 1 13 0M16 4.5a3.5 3.5 0 0 1 0 7M18 14a6.5 6.5 0 0 1 3.5 6" /></>);
+export const Bookmark = ({ size = 18 }: P) => svg(size, <path d="M6 3h12v18l-6-4-6 4z" />);
+export const Close = ({ size = 18 }: P) => svg(size, <path d="M6 6l12 12M18 6 6 18" />);
+export const Wave = ({ size = 18 }: P) => svg(size, <path d="M7 11V6a1.5 1.5 0 0 1 3 0v4M10 10V4.5a1.5 1.5 0 0 1 3 0V10M13 10V5.5a1.5 1.5 0 0 1 3 0V12M16 9a1.5 1.5 0 0 1 3 0v5a7 7 0 0 1-12.5 4.3L4 14.5a1.5 1.5 0 0 1 2.4-1.8L7 13.5" />);

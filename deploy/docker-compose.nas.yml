@@ -19,6 +19,7 @@ x-settings:
   jwt_secret: &jwt_secret "CHANGE-ME-at-least-32-random-letters-and-numbers-2"
   turn_secret: &turn_secret "CHANGE-ME-at-least-32-random-letters-and-numbers-3"
   voice_secret: &voice_secret "CHANGE-ME-at-least-32-random-letters-and-numbers-4"
+  gif_key: &gif_key ""                          # optional: free KLIPY API key for the GIF picker (partner.klipy.com)
 
 # ---------------------------------------------------------------------------------------------
 # Nothing below needs changing.
@@ -134,6 +135,7 @@ services:
     environment:
       SIPCORD_DOMAIN: *domain
       OPERATOR_EMAILS: *operator
+      KLIPY_API_KEY: *gif_key
       DB_PASSWORD: *db_password
       DB_HOST: 127.0.0.1:5433
       HOST: 127.0.0.1

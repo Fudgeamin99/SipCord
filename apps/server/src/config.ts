@@ -34,6 +34,8 @@ export const config = {
   },
   /** Email addresses of the people who run this SipCord server and may open the control panel. */
   operatorEmails: list(process.env.OPERATOR_EMAILS).map((e) => e.toLowerCase()),
+  /** KLIPY API key for the GIF picker (free at partner.klipy.com). Leave empty to turn GIFs off. */
+  gifApiKey: (process.env.KLIPY_API_KEY ?? '').trim(),
   rateLimitPerMinute: Number(process.env.RATE_LIMIT_PER_MINUTE ?? 300),
 };
 

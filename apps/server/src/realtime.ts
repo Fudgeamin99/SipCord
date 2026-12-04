@@ -6,7 +6,7 @@ import crypto from 'node:crypto';
 import { userForToken } from './auth';
 import { config } from './config';
 import { db } from './db';
-import { toMessage, toPublicUser } from './mappers';
+import { MESSAGE_INCLUDE, toMessage, toPublicUser } from './mappers';
 import { ROOM_PREFIX, VoiceBridge } from './voiceBridge';
 
 type IO = Server<ClientToServerEvents, ServerToClientEvents>;
@@ -118,6 +118,10 @@ export class Realtime {
     // Per-connection flood protection: each event type gets its own budget.
     const limit = rateLimiter({
       'message:send': [10, 10_000],
+      'message:edit': [10, 10_000],
+      'message:delete': [20, 10_000],
+      'message:react': [30, 10_000],
+      'message:pin': [10, 10_000],
       typing: [10, 10_000],
       'call:invite': [5, 60_000],
       'voice:join': [10, 60_000],
@@ -143,21 +147,96 @@ export class Realtime {
     void this.sendVoiceSnapshot(socket, serverIds);
 
     // ---- Chat ----------------------------------------------------------------
-    socket.on('message:send', async ({ channelId, content }, ack) => {
+    socket.on('message:send', async ({ channelId, content, replyToId, forwarded }, ack) => {
       try {
         const text = String(content ?? '').trim();
         if (!text) return ack({ ok: false, error: 'Message is empty.' });
         if (text.length > 4000) return ack({ ok: false, error: 'Messages can be up to 4000 characters.' });
         const channel = await channelForUser(me.id, channelId);
         if (!channel || channel.kind === 'voice') return ack({ ok: false, error: 'You cannot post here.' });
+        let replyTo: string | undefined;
+        if (replyToId) {
+          const orig = await db.message.findUnique({ where: { id: String(replyToId) }, select: { channelId: true } });
+          if (orig?.channelId !== channelId) return ack({ ok: false, error: 'That message is gone.' });
+          replyTo = String(replyToId);
+        }
         const msg = await db.message.create({
-          data: { channelId, authorId: me.id, content: text },
-          include: { author: true },
+          data: { channelId, authorId: me.id, content: text, replyToId: replyTo, forwarded: forwarded === true },
+          include: MESSAGE_INCLUDE,
         });
         this.deliver(channel, 'message:new', toMessage(msg));
         ack({ ok: true });
       } catch (e) {
         ack({ ok: false, error: 'Could not send the message.' });
+      }
+    });
+
+    socket.on('message:edit', async ({ messageId, content }, ack) => {
+      try {
+        const text = String(content ?? '').trim();
+        if (!text) return ack({ ok: false, error: 'Message is empty.' });
+        if (text.length > 4000) return ack({ ok: false, error: 'Messages can be up to 4000 characters.' });
+        const found = await this.messageFor(me.id, messageId);
+        if (!found) return ack({ ok: false, error: 'Message not found.' });
+        if (found.msg.authorId !== me.id || found.msg.kind !== 'text') return ack({ ok: false, error: 'You can only edit your own messages.' });
+        const msg = await db.message.update({ where: { id: found.msg.id }, data: { content: text, editedAt: new Date() }, include: MESSAGE_INCLUDE });
+        this.deliver(found.channel, 'message:updated', toMessage(msg));
+        ack({ ok: true });
+      } catch {
+        ack({ ok: false, error: 'Could not edit the message.' });
+      }
+    });
+
+    socket.on('message:delete', async ({ messageId }, ack) => {
+      try {
+        const found = await this.messageFor(me.id, messageId);
+        if (!found) return ack({ ok: false, error: 'Message not found.' });
+        // Your own messages, or anyone's if you run the group.
+        const mod = found.channel.serverId ? isAdminRole(await roleIn(me.id, found.channel.serverId)) : false;
+        if (found.msg.authorId !== me.id && !mod) return ack({ ok: false, error: 'You can only delete your own messages.' });
+        await db.message.delete({ where: { id: found.msg.id } });
+        this.deliver(found.channel, 'message:deleted', { channelId: found.msg.channelId, messageId: found.msg.id });
+        ack({ ok: true });
+      } catch {
+        ack({ ok: false, error: 'Could not delete the message.' });
+      }
+    });
+
+    socket.on('message:react', async ({ messageId, emoji, on }, ack) => {
+      try {
+        const e = String(emoji ?? '');
+        if (!isEmoji(e)) return ack({ ok: false, error: 'That is not an emoji.' });
+        const found = await this.messageFor(me.id, messageId);
+        if (!found || found.msg.kind === 'call') return ack({ ok: false, error: 'Message not found.' });
+        const key = { messageId_userId_emoji: { messageId: found.msg.id, userId: me.id, emoji: e } };
+        if (on) {
+          const kinds = await db.reaction.groupBy({ by: ['emoji'], where: { messageId: found.msg.id } });
+          if (kinds.length >= 20 && !kinds.some((k) => k.emoji === e)) return ack({ ok: false, error: 'This message has the most reactions it can have.' });
+          await db.reaction.upsert({ where: key, create: { messageId: found.msg.id, userId: me.id, emoji: e }, update: {} });
+        } else {
+          await db.reaction.deleteMany({ where: { messageId: found.msg.id, userId: me.id, emoji: e } });
+        }
+        const msg = await db.message.findUniqueOrThrow({ where: { id: found.msg.id }, include: MESSAGE_INCLUDE });
+        this.deliver(found.channel, 'message:updated', toMessage(msg));
+        ack({ ok: true });
+      } catch {
+        ack({ ok: false, error: 'Could not add the reaction.' });
+      }
+    });
+
+    socket.on('message:pin', async ({ messageId, pinned }, ack) => {
+      try {
+        const found = await this.messageFor(me.id, messageId);
+        if (!found || found.msg.kind === 'call') return ack({ ok: false, error: 'Message not found.' });
+        // In a group, the owner and admins pin. In a direct message, either person can.
+        if (found.channel.serverId && !isAdminRole(await roleIn(me.id, found.channel.serverId))) {
+          return ack({ ok: false, error: 'Only the group owner and admins can pin messages.' });
+        }
+        const msg = await db.message.update({ where: { id: found.msg.id }, data: { pinned: pinned === true }, include: MESSAGE_INCLUDE });
+        this.deliver(found.channel, 'message:updated', toMessage(msg));
+        ack({ ok: true });
+      } catch {
+        ack({ ok: false, error: 'Could not pin the message.' });
       }
     });
 
@@ -397,13 +476,23 @@ export class Realtime {
     if (ch) await this.emitVoiceState(ch.id);
   }
 
-  private deliver(
+  /** A message plus its channel, if this user can see that channel. */
+  private async messageFor(userId: string, messageId: unknown) {
+    if (typeof messageId !== 'string' || !messageId) return null;
+    const msg = await db.message.findUnique({ where: { id: messageId } });
+    if (!msg) return null;
+    const channel = await channelForUser(userId, msg.channelId);
+    return channel ? { msg, channel } : null;
+  }
+
+  deliver<E extends 'message:new' | 'message:updated' | 'message:deleted'>(
     channel: { serverId: string | null; participants: { userId: string }[] },
-    event: 'message:new',
-    payload: Parameters<ServerToClientEvents['message:new']>[0],
+    event: E,
+    payload: Parameters<ServerToClientEvents[E]>[0],
   ) {
-    if (channel.serverId) this.io.to(serverRoom(channel.serverId)).emit(event, payload);
-    else this.io.to(channel.participants.map((p) => userRoom(p.userId))).emit(event, payload);
+    const emit = (to: ReturnType<IO['to']>) => (to.emit as (e: string, p: unknown) => void)(event, payload);
+    if (channel.serverId) emit(this.io.to(serverRoom(channel.serverId)));
+    else emit(this.io.to(channel.participants.map((p) => userRoom(p.userId))));
   }
 
   private async logCall(dmChannelId: string, call: ActiveCall, durationSec?: number) {
@@ -419,6 +508,12 @@ export class Realtime {
     });
     this.deliver(channel, 'message:new', toMessage(msg));
   }
+}
+
+/** One emoji (including flags, skin tones and joined sequences), nothing else. */
+export function isEmoji(s: string): boolean {
+  if (!s || s.length > 32 || /\s/.test(s)) return false;
+  return /^(?:\p{Extended_Pictographic}|\p{Regional_Indicator}|\p{Emoji_Component}|\uFE0F|\u200D)+$/u.test(s) && /\p{Extended_Pictographic}|\p{Regional_Indicator}/u.test(s);
 }
 
 /** Fixed-window counter per event name: [max events, window in ms]. */
