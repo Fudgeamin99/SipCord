@@ -330,8 +330,7 @@ export function Shell({ me, isOperator, onMeChange, onSignOut }: { me: PublicUse
     if (!g) return;
     const owner = g.ownerId === me.id;
     const items: (MenuItem | null)[] = [
-      { label: 'Mark as read', onSelect: () => markRead([c.id]) },
-      null,
+      ...(c.kind === 'text' ? [{ label: 'Mark as read', onSelect: () => markRead([c.id]) }, null] : []),
       { label: c.kind === 'voice' ? 'Invite to voice' : 'Invite to channel', onSelect: () => copy(`${linkBase}#invite/${g.inviteCode}`, `Invite link for ${g.name} copied.`) },
       { label: 'Copy link', onSelect: () => copy(`${linkBase}#c/${g.id}/${c.id}`, 'Channel link copied. It opens this channel for anyone in the group.') },
     ];
@@ -408,7 +407,7 @@ export function Shell({ me, isOperator, onMeChange, onSignOut }: { me: PublicUse
         ) : (
           <DmSidebar data={data} dms={dms} activeId={view.kind === 'dms' ? view.channelId : null} onSelect={(id) => setView({ kind: 'dms', channelId: id })} />
         )}
-        <UserPanel data={data} sip={callState.sip} voice={callState.voice} onSettings={() => setModal('settings')} onDialer={() => setModal('dialer')} />
+        <UserPanel data={data} sip={callState.sip} voice={callState.voice} selfMuted={callState.selfMuted} deafened={callState.deafened} onSettings={() => setModal('settings')} onDialer={() => setModal('dialer')} />
       </aside>
       <main className="main">
         <UpdateBanner />

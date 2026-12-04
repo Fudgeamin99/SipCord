@@ -25,6 +25,9 @@ export interface CallSettings {
   forceRelay: boolean;
   noiseSuppression: boolean;
   echoCancellation: boolean;
+  /** Chosen microphone and speaker (empty: the system default) */
+  inputDeviceId?: string;
+  outputDeviceId?: string;
 }
 
 const SIP_KEY = 'sipcord.sipAccount';

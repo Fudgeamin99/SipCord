@@ -252,3 +252,12 @@ table.grid td.actions .btn + .btn { margin-left: 6px; }
 .switch-row { display: flex; flex-direction: row; font-weight: 400; gap: 12px; align-items: flex-start; }
 .switch-row input { margin-top: 3px; width: 18px; height: 18px; accent-color: var(--accent); }
 .switch-row span { display: flex; flex-direction: column; gap: 2px; }
+
+.split-btn { display: flex; align-items: center; border-radius: 6px; }
+.split-btn:hover { background: var(--bg-3); }
+.split-btn .icon-btn.chevron { width: 16px; padding: 0; }
+.user-row .icon-btn.bad { color: var(--bad); }
+.who strong { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.user-row { gap: 2px; }
+.user-row .icon-btn { width: 28px; flex: none; }
+.user-row .split-btn .icon-btn.chevron { width: 14px; }

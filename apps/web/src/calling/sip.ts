@@ -10,7 +10,7 @@ import {
 } from 'sip.js';
 import { sipDomain, toSipUri } from '@app/shared';
 import { isSecureSipServer, type SipAccount } from '../lib/settings';
-import { playStream } from './media';
+import { micConstraints, playStream } from './media';
 
 export type SipStatus =
   | { state: 'off' }
@@ -128,7 +128,7 @@ export class SipClient {
     const uri = UserAgent.makeURI(toSipUri(target, this.domain));
     if (!uri) throw new Error('That address is not valid.');
     const inviter = new Inviter(this.ua, uri, {
-      sessionDescriptionHandlerOptions: { constraints: { audio: true, video: false } },
+      sessionDescriptionHandlerOptions: { constraints: { audio: micConstraints(), video: false } },
     });
     this.track(inviter, onState);
     inviter.invite().catch(() => onState(SessionState.Terminated));
@@ -137,7 +137,7 @@ export class SipClient {
 
   answer(inv: Invitation, onState: (s: SessionState) => void) {
     this.track(inv, onState);
-    return inv.accept({ sessionDescriptionHandlerOptions: { constraints: { audio: true, video: false } } });
+    return inv.accept({ sessionDescriptionHandlerOptions: { constraints: { audio: micConstraints(), video: false } } });
   }
 
   hangup() {
