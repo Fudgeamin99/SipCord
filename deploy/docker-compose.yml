@@ -17,7 +17,9 @@ services:
     environment:
       DATABASE_URL: postgresql://sipcord:${POSTGRES_PASSWORD}@db:5432/sipcord
       JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET}
-      CORS_ORIGINS: https://${SIPCORD_DOMAIN}
+      # "file://" and "null" are the desktop app (it loads from a local file). Safe here because sign-in uses
+      # a bearer token, not cookies, so other pages can't borrow a user's session.
+      CORS_ORIGINS: https://${SIPCORD_DOMAIN},file://,null
       TURN_URLS: turn:${SIPCORD_DOMAIN}:3478?transport=udp,turn:${SIPCORD_DOMAIN}:3478?transport=tcp
       TURN_SECRET: ${TURN_SECRET:?set TURN_SECRET}
       TRUST_PROXY: "true"

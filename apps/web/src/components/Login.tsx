@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from 'react';
 import type { PublicUser } from '@app/shared';
-import { api } from '../lib/api';
+import { api, getServerAddress, needsServerAddress, normalizeServerAddress, setServerAddress } from '../lib/api';
 import { Logo } from './icons';
 import { UpdateBanner } from './UpdateBanner';
 
@@ -11,11 +11,22 @@ export function Login({ onSignedIn }: { onSignedIn: (token: string, user: Public
   const [displayName, setDisplayName] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const askServer = needsServerAddress();
+  const [server, setServer] = useState(() => getServerAddress()?.replace(/^https:\/\//, '') ?? '');
 
   async function submit(e: FormEvent) {
     e.preventDefault();
     setBusy(true);
     setError('');
+    if (askServer) {
+      const origin = normalizeServerAddress(server);
+      if (!origin) {
+        setError('Enter your SipCord server address, for example chat.example.com.');
+        setBusy(false);
+        return;
+      }
+      setServerAddress(origin);
+    }
     try {
       const r = await api<{ token: string; user: PublicUser }>(
         mode === 'in' ? '/api/auth/login' : '/api/auth/register',
@@ -38,6 +49,13 @@ export function Login({ onSignedIn }: { onSignedIn: (token: string, user: Public
           <button type="button" role="tab" aria-selected={mode === 'in'} onClick={() => setMode('in')}>Sign in</button>
           <button type="button" role="tab" aria-selected={mode === 'up'} onClick={() => setMode('up')}>Create account</button>
         </div>
+        {askServer && (
+          <label>
+            Server address
+            <input value={server} onChange={(e) => setServer(e.target.value)} required placeholder="chat.example.com"
+              autoComplete="url" spellCheck={false} />
+          </label>
+        )}
         {mode === 'up' && (
           <label>Display name<input value={displayName} onChange={(e) => setDisplayName(e.target.value)} required maxLength={40} /></label>
         )}
