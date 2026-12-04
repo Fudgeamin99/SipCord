@@ -138,6 +138,10 @@ services:
       SIPCORD_VOICE: 127.0.0.1:7880
       HTTP_PORT: "80"
       HTTPS_PORT: "443"
+      # Already running Nginx Proxy Manager (or another proxy) on ports 80/443? Remove the "#" from
+      # the next two lines and set HTTP_PORT to "20080". See "Behind Nginx Proxy Manager" in the README.
+      # SIPCORD_SITE_PREFIX: "http://"
+      # SIPCORD_TRUSTED_PROXIES: private_ranges
     volumes: [caddydata:/data]
 
   turn:
