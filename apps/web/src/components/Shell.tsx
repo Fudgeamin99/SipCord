@@ -14,6 +14,7 @@ import { UserPanel } from './UserPanel';
 import { AddServerModal } from './AddServerModal';
 import { SettingsModal } from './SettingsModal';
 import { CallOverlay, DialerModal } from './CallOverlay';
+import { UpdateBanner } from './UpdateBanner';
 
 export type View = { kind: 'server'; serverId: string; channelId: string | null } | { kind: 'dms'; channelId: string | null };
 
@@ -195,6 +196,7 @@ export function Shell({ me, onMeChange, onSignOut }: { me: PublicUser; onMeChang
         <UserPanel data={data} sip={callState.sip} voice={callState.voice} onSettings={() => setModal('settings')} onDialer={() => setModal('dialer')} />
       </aside>
       <main className="main">
+        <UpdateBanner />
         {!connected && <div className="banner warn" role="status">Reconnecting to SipCord…</div>}
         {callState.notice && (
           <div className="banner info-row" role="status">

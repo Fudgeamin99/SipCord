@@ -2,25 +2,75 @@
   "name": "@app/desktop",
   "version": "0.1.0",
   "private": true,
-  "main": "main.cjs",
+  "main": "dist/main.cjs",
   "description": "SipCord desktop app (Electron shell around the web app)",
   "scripts": {
-    "dev": "cross-env SIPCORD_URL=http://localhost:5173 electron .",
-    "start": "electron .",
-    "dist": "npm run build -w @app/web && electron-builder"
+    "bundle": "esbuild main.cjs --bundle --platform=node --target=node20 --external:electron --outfile=dist/main.cjs && cp preload.cjs dist/preload.cjs",
+    "dev": "npm run bundle && cross-env SIPCORD_URL=http://localhost:5173 electron .",
+    "start": "npm run bundle && electron .",
+    "dist": "npm run build -w @app/web && npm run bundle && electron-builder --publish never",
+    "release": "npm run build -w @app/web && npm run bundle && electron-builder --publish always"
   },
   "devDependencies": {
     "cross-env": "^7.0.3",
     "electron": "^33.2.0",
-    "electron-builder": "^25.1.8"
+    "electron-builder": "^25.1.8",
+    "esbuild": "^0.24.2",
+    "electron-updater": "^6.8.11"
   },
   "build": {
     "appId": "app.sipcord.desktop",
     "productName": "SipCord",
-    "directories": { "output": "out" },
-    "files": ["main.cjs", "preload.cjs", { "from": "../web/dist", "to": "web" }],
-    "mac": { "category": "public.app-category.social-networking" },
-    "linux": { "target": ["AppImage"] },
-    "win": { "target": ["nsis"] }
-  }
+    "directories": {
+      "output": "out"
+    },
+    "files": [
+      "dist/main.cjs",
+      "dist/preload.cjs",
+      "package.json"
+    ],
+    "mac": {
+      "category": "public.app-category.social-networking",
+      "target": [
+        "dmg",
+        "zip"
+      ]
+    },
+    "linux": {
+      "target": [
+        "AppImage",
+        "deb"
+      ],
+      "category": "Network",
+      "maintainer": "SipCord"
+    },
+    "win": {
+      "target": [
+        "nsis"
+      ]
+    },
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "Fudgeamin99",
+        "repo": "SipCord",
+        "releaseType": "release"
+      }
+    ],
+    "extraResources": [
+      {
+        "from": "../web/dist",
+        "to": "web"
+      }
+    ],
+    "artifactName": "SipCord-${version}-${os}-${arch}.${ext}",
+    "electronVersion": "33.4.11",
+    "executableName": "sipcord"
+  },
+  "author": {
+    "name": "SipCord",
+    "email": "noreply@sipcord.invalid"
+  },
+  "homepage": "https://github.com/Fudgeamin99/SipCord",
+  "productName": "SipCord"
 }

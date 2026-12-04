@@ -56,6 +56,31 @@ Point `chat.example.com`, `voice.chat.example.com` and `voice-sip.chat.example.c
 
 Without LiveKit settings the server still runs; voice channels then use peer-to-peer only.
 
+## Releases and updates
+
+Push a version tag to build everything and attach it to a GitHub release:
+
+```bash
+# bump "version" in apps/desktop/package.json and apps/web/package.json first
+git tag v0.1.0 && git push origin v0.1.0
+```
+
+The **Release** workflow (`.github/workflows/release.yml`) attaches:
+
+| File | What it is |
+| --- | --- |
+| `SipCord-<v>-win-x64.exe` | Windows installer |
+| `SipCord-<v>-mac-*.dmg` / `.zip` | macOS app (Intel and Apple silicon) |
+| `SipCord-<v>-linux-*.AppImage` / `.deb` | Linux app |
+| `latest*.yml` | Update feeds the desktop app reads |
+| `SipCord-<v>-web.zip` | Built web app (static files) |
+| `SipCord-<v>-server-and-deploy.tar.gz` | Server, Docker deployment and docs |
+| `SHA256SUMS.txt` | Checksums |
+
+**Update button:** every app has *Settings → About & updates → Check for updates*.
+The desktop app downloads new releases from GitHub and offers *Restart to update*. It also checks on launch and every 4 hours.
+The web app notices a newer deployment (`version.json`) and shows an *Update now* bar. Installers are unsigned for now, so Windows and macOS show a warning on first install. Add code-signing certificates as repository secrets to remove it; macOS auto-update needs a signed app.
+
 ## Connecting your SBC or PBX
 
 Each user enters their own account in **Settings → Voice & calling**:
