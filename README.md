@@ -93,8 +93,7 @@ Open `https://chat.example.com`, create the account whose email you put in `OPER
 
 Without the LiveKit settings the server still runs; voice channels then use peer-to-peer only.
 
-<details>
-<summary>The full <code>deploy/docker-compose.yml</code></summary>
+### The Docker Compose file (`deploy/docker-compose.yml`)
 
 It uses the other files in `deploy/` (Caddyfile, livekit.yaml, turnserver.conf and the two Dockerfiles), so run it from that folder.
 
@@ -184,8 +183,6 @@ volumes:
   dbdata:
   caddydata:
 ```
-
-</details>
 
 ## Server control panel
 
