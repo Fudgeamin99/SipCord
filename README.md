@@ -195,7 +195,7 @@ NAS Docker screens usually let you paste one compose file, with no `.env` file a
 3. On your router, forward to the NAS: TCP 80, 443, 7881; TCP+UDP 3478, 5060; UDP 49160–49200, 50000–50200, 10000–10200.
 4. Point `chat.<domain>`, `voice.chat.<domain>` and `voice-sip.chat.<domain>` at your home IP.
 
-If the NAS already uses ports 80/443 for its own web page, change `80:80` to `8080:80` and `443:443` to `8443:443` under `web`, and forward router ports 80 → 8080 and 443 → 8443. The images are built for x86-64 NAS models (Intel/AMD).
+If the NAS already uses ports 80/443 for its own web page, change `HTTP_PORT` to `"8080"` and `HTTPS_PORT` to `"8443"` under `web`, and forward router ports 80 → 8080 and 443 → 8443. The images are built for x86-64 NAS models (Intel/AMD).
 
 ## Server control panel
 
