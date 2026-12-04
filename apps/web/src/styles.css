@@ -186,3 +186,8 @@ legend { font-weight: 600; margin-bottom: 6px; }
 .via { font-size: 12px; padding: 2px 8px; border-radius: 10px; background: var(--bg-3); color: var(--muted); }
 .via.sip { color: var(--accent); }
 .via.p2p { color: var(--warn); }
+
+.role { font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: .05em; padding: 1px 6px; border-radius: 6px; background: var(--bg-3); color: var(--muted); margin-left: 4px; }
+.role.owner { color: var(--warn); }
+.role.admin { color: var(--accent); }
+.banner.info-row { border-color: #1f5f57; }

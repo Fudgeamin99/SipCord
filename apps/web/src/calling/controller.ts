@@ -3,7 +3,7 @@ import { Room, RoomEvent, Track, DisconnectReason } from 'livekit-client';
 import { chooseRoute, type PublicUser, type SignalPayload, type VoiceMember } from '@app/shared';
 import { api } from '../lib/api';
 import type { AppSocket } from '../lib/socket';
-import { loadCallSettings, loadSip, type SipAccount } from '../lib/settings';
+import { loadAssigned, loadCallSettings, loadSip, type SipAccount } from '../lib/settings';
 import { getMicrophone, setMuted, stopStream } from './media';
 import { PeerLink } from './peer';
 import { SipClient, type SipStatus } from './sip';
@@ -23,7 +23,7 @@ export interface ActiveCall {
 
 export type IncomingCall =
   | { kind: 'direct'; callId: string; from: PublicUser }
-  | { kind: 'sip'; inv: Invitation; from: string };
+  | { kind: 'sip'; inv: Invitation; from: string; client: SipClient; line?: string };
 
 export interface VoiceState {
   channelId: string;
@@ -44,6 +44,10 @@ export interface CallSnapshot {
   /** Who is in each voice channel (for the sidebar) */
   voiceRooms: Record<string, VoiceMember[]>;
   error: string | null;
+  /** SIP logins assigned by server admins, by server id */
+  assignedSip: Record<string, SipStatus>;
+  /** Short notices, e.g. "Game Squad's admins sent you a SIP login" */
+  notice: string | null;
 }
 
 const uid = () => crypto.randomUUID();
@@ -53,9 +57,15 @@ const uid = () => crypto.randomUUID();
  * direct in-app calls, and voice channels (peer-to-peer mesh).
  */
 export class CallController {
-  private snap: CallSnapshot = { sip: { state: 'off' }, call: null, incoming: null, voice: null, voiceRooms: {}, error: null };
+  private snap: CallSnapshot = { sip: { state: 'off' }, call: null, incoming: null, voice: null, voiceRooms: {}, error: null, assignedSip: {}, notice: null };
   private listeners = new Set<() => void>();
   private sipClient?: SipClient;
+  /** Admin-assigned SIP logins, one per server */
+  private assignedClients = new Map<string, SipClient>();
+  /** The SIP line the current 1:1 call is on */
+  private callLine?: SipClient;
+  /** The SIP line a voice channel is using */
+  private voiceSip?: SipClient;
   private iceServers: RTCIceServer[] = [];
   private mic: MediaStream | null = null;
   private direct?: PeerLink;
@@ -125,6 +135,10 @@ export class CallController {
   }
   clearError = () => this.set({ error: null });
 
+  get ice() {
+    return this.iceServers;
+  }
+
   setIceServers(servers: RTCIceServer[]) {
     this.iceServers = servers;
   }
@@ -133,7 +147,8 @@ export class CallController {
     this.bridge = cfg;
   }
 
-  // ---- SIP account -------------------------------------------------------------
+  // ---- SIP accounts --------------------------------------------------------------
+  /** The user's own SIP account (Settings). */
   async connectSip(account?: SipAccount) {
     account ??= await loadSip();
     await this.sipClient?.stop();
@@ -142,8 +157,41 @@ export class CallController {
       this.set({ sip: { state: 'off' } });
       return;
     }
-    const client = new SipClient(account, this.iceServers, {
-      onStatus: (sip) => this.set({ sip }),
+    const client = this.makeSipClient(account, (sip) => this.set({ sip }));
+    this.sipClient = client;
+    await client.start();
+  }
+
+  /** (Re)connects the SIP logins that server admins assigned to this device. */
+  async connectAssignedSip(onlyServerId?: string) {
+    const all = await loadAssigned();
+    const ids = onlyServerId ? [onlyServerId] : [...new Set([...this.assignedClients.keys(), ...Object.keys(all)])];
+    for (const serverId of ids) {
+      await this.assignedClients.get(serverId)?.stop().catch(() => {});
+      this.assignedClients.delete(serverId);
+      const a = all[serverId];
+      if (!a) {
+        const { [serverId]: _, ...rest } = this.snap.assignedSip;
+        this.set({ assignedSip: rest });
+        continue;
+      }
+      const client = this.makeSipClient(
+        { ...a, enabled: true, publishOnProfile: false },
+        (st) => this.set({ assignedSip: { ...this.snap.assignedSip, [serverId]: st } }),
+        a.serverName,
+      );
+      this.assignedClients.set(serverId, client);
+      client.start().catch(() => {});
+    }
+  }
+
+  notify(notice: string | null) {
+    this.set({ notice });
+  }
+
+  private makeSipClient(account: SipAccount, onStatus: (s: SipStatus) => void, line?: string) {
+    const client: SipClient = new SipClient(account, this.iceServers, {
+      onStatus,
       onIncoming: (inv, from) => {
         if (this.snap.call || this.snap.incoming) {
           inv.reject({ statusCode: 486 }).catch(() => {});
@@ -154,11 +202,10 @@ export class CallController {
             this.set({ incoming: null });
           }
         });
-        this.set({ incoming: { kind: 'sip', inv, from } });
+        this.set({ incoming: { kind: 'sip', inv, from, client, line } });
       },
     });
-    this.sipClient = client;
-    await client.start();
+    return client;
   }
 
   get sipRegistered() {
@@ -204,6 +251,7 @@ export class CallController {
     const id = uid();
     this.set({ call: { id, route: 'sip', direction: 'out', peerName: name, status: 'ringing', muted: false, note } });
     try {
+      this.callLine = client;
       client.call(target, (s) => this.onSipState(id, s));
     } catch (e) {
       this.fail(e);
@@ -224,9 +272,10 @@ export class CallController {
     this.set({ incoming: null });
     if (inc.kind === 'sip') {
       const id = uid();
-      this.set({ call: { id, route: 'sip', direction: 'in', peerName: inc.from, status: 'connecting', muted: false, note: 'Incoming call on your SIP account.' } });
+      this.set({ call: { id, route: 'sip', direction: 'in', peerName: inc.from, status: 'connecting', muted: false, note: inc.line ? `Incoming call on the SIP login from ${inc.line}.` : 'Incoming call on your SIP account.' } });
       try {
-        await this.sipClient!.answer(inc.inv, (s) => this.onSipState(id, s));
+        this.callLine = inc.client;
+        await inc.client.answer(inc.inv, (s) => this.onSipState(id, s));
       } catch (e) {
         this.fail(e);
       }
@@ -255,7 +304,7 @@ export class CallController {
   hangup() {
     const call = this.snap.call;
     if (!call) return;
-    if (call.route === 'sip') this.sipClient?.hangup();
+    if (call.route === 'sip') this.callLine?.hangup();
     else if (call.peerId) {
       const durationSec = call.startedAt ? (Date.now() - call.startedAt) / 1000 : 0;
       this.socket.emit('call:end', { callId: call.id, to: call.peerId, durationSec, dmChannelId: call.dmChannelId });
@@ -267,13 +316,13 @@ export class CallController {
     const call = this.snap.call;
     if (!call) return;
     const muted = !call.muted;
-    if (call.route === 'sip') this.sipClient?.setMuted(muted);
+    if (call.route === 'sip') this.callLine?.setMuted(muted);
     else setMuted(this.mic, muted);
     this.patchCall({ muted });
   }
 
   sendDtmf(tone: string) {
-    if (this.snap.call?.route === 'sip') this.sipClient?.sendDtmf(tone);
+    if (this.snap.call?.route === 'sip') this.callLine?.sendDtmf(tone);
   }
 
   private endLocal(error?: string) {
@@ -319,7 +368,7 @@ export class CallController {
   //   3. Peer-to-peer mesh between app users (if the voice server itself is unavailable)
   // Everyone in 1 and 2 is in the same room, so SIP and non-SIP users hear each other.
 
-  async joinVoice(channelId: string) {
+  async joinVoice(channelId: string, serverId?: string | null) {
     if (this.snap.voice?.channelId === channelId) return;
     this.leaveVoice();
     const epoch = ++this.voiceEpoch;
@@ -328,9 +377,11 @@ export class CallController {
 
     let note: string | undefined;
     if (this.bridge.bridge) {
-      const canSip = this.bridge.sip && this.sipRegistered && !this.sipClient?.busy && pref !== 'direct-only';
+      // A login assigned by this server's admins wins; otherwise the user's own account.
+      const line = (serverId && this.assignedClients.get(serverId)?.registered ? this.assignedClients.get(serverId) : undefined) ?? this.sipClient;
+      const canSip = this.bridge.sip && !!line?.registered && !line.busy && pref !== 'direct-only';
       if (canSip) {
-        if (await this.joinVoiceViaSip(channelId, epoch)) return;
+        if (await this.joinVoiceViaSip(channelId, epoch, line!)) return;
         if (epoch !== this.voiceEpoch) return;
         if (pref === 'sip-only') {
           this.leaveVoice();
@@ -349,8 +400,8 @@ export class CallController {
     await this.joinVoiceMesh(channelId, epoch, note);
   }
 
-  private async joinVoiceViaSip(channelId: string, epoch: number): Promise<boolean> {
-    const client = this.sipClient!;
+  private async joinVoiceViaSip(channelId: string, epoch: number, client: SipClient): Promise<boolean> {
+    this.voiceSip = client;
     try {
       const r = await api<{ sipAddress: string }>(`/api/voice/${channelId}/join`, { body: { mode: 'sip', callerUser: client.callerUser } });
       if (epoch !== this.voiceEpoch) return false;
@@ -447,7 +498,7 @@ export class CallController {
     const v = this.snap.voice;
     if (!v) return;
     this.voiceEpoch++;
-    if (this.voiceOwnsSip) this.sipClient?.hangup();
+    if (this.voiceOwnsSip) this.voiceSip?.hangup();
     this.voiceOwnsSip = false;
     this.lkRoom?.disconnect().catch(() => {});
     this.lkRoom = undefined;
@@ -464,7 +515,7 @@ export class CallController {
     const v = this.snap.voice;
     if (!v) return;
     const muted = !v.muted;
-    if (v.via === 'sip') this.sipClient?.setMuted(muted);
+    if (v.via === 'sip') this.voiceSip?.setMuted(muted);
     else if (v.via === 'app') this.lkRoom?.localParticipant.setMicrophoneEnabled(!muted).catch(() => {});
     else setMuted(this.voiceMic, muted);
     this.set({ voice: { ...v, muted } });
@@ -490,5 +541,6 @@ export class CallController {
     this.hangup();
     this.leaveVoice();
     await this.sipClient?.stop();
+    for (const c of this.assignedClients.values()) await c.stop().catch(() => {});
   }
 }

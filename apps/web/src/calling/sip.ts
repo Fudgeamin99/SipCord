@@ -33,7 +33,18 @@ export class SipClient {
   private stopAudio?: () => void;
   session?: Session;
 
+  status: SipStatus = { state: 'off' };
+
   constructor(private account: SipAccount, private iceServers: RTCIceServer[], private events: SipCallEvents) {}
+
+  private emitStatus(s: SipStatus) {
+    this.status = s;
+    this.events.onStatus(s);
+  }
+
+  get registered() {
+    return this.status.state === 'registered';
+  }
 
   get domain() {
     return sipDomain(this.account.sipUri);
@@ -51,11 +62,11 @@ export class SipClient {
   async start() {
     const a = this.account;
     const uri = UserAgent.makeURI(a.sipUri);
-    if (!uri) return this.events.onStatus({ state: 'error', message: 'Your SIP address is not valid.' });
+    if (!uri) return this.emitStatus({ state: 'error', message: 'Your SIP address is not valid.' });
     if (!isSecureSipServer(a.wsServer)) {
-      return this.events.onStatus({ state: 'error', message: 'Use a secure server address starting with wss://' });
+      return this.emitStatus({ state: 'error', message: 'Use a secure server address starting with wss://' });
     }
-    this.events.onStatus({ state: 'connecting' });
+    this.emitStatus({ state: 'connecting' });
     this.ua = new UserAgent({
       uri,
       displayName: a.displayName || undefined,
@@ -76,25 +87,25 @@ export class SipClient {
           this.events.onIncoming(inv, from);
         },
         onDisconnect: (err) => {
-          if (err) this.events.onStatus({ state: 'error', message: 'Lost connection to your SIP server.' });
+          if (err) this.emitStatus({ state: 'error', message: 'Lost connection to your SIP server.' });
         },
       },
     });
     try {
       await this.ua.start();
     } catch {
-      return this.events.onStatus({ state: 'error', message: 'Could not connect to your SIP server.' });
+      return this.emitStatus({ state: 'error', message: 'Could not connect to your SIP server.' });
     }
     this.registerer = new Registerer(this.ua);
     this.registerer.stateChange.addListener((s) => {
-      if (s === RegistererState.Registered) this.events.onStatus({ state: 'registered' });
-      if (s === RegistererState.Unregistered) this.events.onStatus({ state: 'error', message: 'Not registered.' });
+      if (s === RegistererState.Registered) this.emitStatus({ state: 'registered' });
+      if (s === RegistererState.Unregistered) this.emitStatus({ state: 'error', message: 'Not registered.' });
     });
     await this.registerer.register({
       requestDelegate: {
         onReject: (res) => {
           const code = res.message.statusCode;
-          this.events.onStatus({
+          this.emitStatus({
             state: 'error',
             message: code === 401 || code === 403 ? 'Your SIP server rejected the username or password.' : `Registration failed (${code}).`,
           });
@@ -108,7 +119,7 @@ export class SipClient {
       await this.registerer?.unregister();
     } catch {}
     await this.ua?.stop().catch(() => {});
-    this.events.onStatus({ state: 'off' });
+    this.emitStatus({ state: 'off' });
   }
 
   /** Places a call to a number, extension or SIP address. */

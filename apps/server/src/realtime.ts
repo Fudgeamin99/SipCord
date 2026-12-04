@@ -1,7 +1,8 @@
 import type { Server as HttpServer } from 'node:http';
 import { Server, type Socket } from 'socket.io';
 import type { ClientToServerEvents, PublicUser, ServerToClientEvents, VoiceMember } from '@app/shared';
-import { channelForUser, contactIds } from './access';
+import { channelForUser, contactIds, isAdminRole, roleIn } from './access';
+import crypto from 'node:crypto';
 import { verifyToken } from './auth';
 import { config } from './config';
 import { db } from './db';
@@ -14,6 +15,17 @@ type Sock = Socket<ClientToServerEvents, ServerToClientEvents, Record<string, ne
 const userRoom = (id: string) => `user:${id}`;
 const serverRoom = (id: string) => `server:${id}`;
 const voiceRoom = (id: string) => `voice:${id}`;
+
+/** An in-progress SIP login handover between an admin's app and a member's app. */
+interface Provisioning {
+  serverId: string;
+  admin: string;
+  adminSocket: string;
+  member: string;
+  /** The member device that answered first; others are ignored */
+  memberSocket?: string;
+  expires: number;
+}
 
 interface ActiveCall {
   a: string;
@@ -32,6 +44,7 @@ export class Realtime {
   /** socketId -> voice channel it is in */
   private socketVoice = new Map<string, string>();
   private calls = new Map<string, ActiveCall>();
+  private provisions = new Map<string, Provisioning>();
 
   constructor(http: HttpServer) {
     this.bridge = new VoiceBridge((room, _members) => {
@@ -81,6 +94,9 @@ export class Realtime {
       typing: [10, 10_000],
       'call:invite': [5, 60_000],
       'voice:join': [10, 60_000],
+      'prov:start': [10, 60_000],
+      'prov:revoke': [20, 60_000],
+      'prov:pending': [5, 60_000],
       'rtc:signal': [400, 10_000],
     });
     socket.use(([event], next) => (limit(String(event)) ? next() : next(new Error('rate limited'))));
@@ -211,6 +227,83 @@ export class Realtime {
 
     socket.on('voice:leave', () => this.leaveVoice(socket));
 
+    // ---- Admin-assigned SIP logins ---------------------------------------------
+    // The server checks who may do what and passes WebRTC signaling between the two
+    // apps. The SIP details themselves go over an encrypted peer-to-peer data channel:
+    // they never reach, pass through, or get stored on this server.
+    socket.on('prov:start', async ({ serverId, to }, ack) => {
+      try {
+        if (typeof serverId !== 'string' || typeof to !== 'string' || to === me.id) return ack({ ok: false, error: 'Pick another member.' });
+        if (!isAdminRole(await roleIn(me.id, serverId))) return ack({ ok: false, error: 'Only admins can assign SIP logins.' });
+        if (!(await roleIn(to, serverId))) return ack({ ok: false, error: 'They are not in this server.' });
+        if (!this.isOnline(to)) return ack({ ok: false, error: 'They need to be online to receive a SIP login.' });
+        const server = await db.server.findUniqueOrThrow({ where: { id: serverId }, select: { name: true } });
+        this.expireProvisions();
+        const provisionId = crypto.randomUUID();
+        this.provisions.set(provisionId, { serverId, admin: me.id, adminSocket: socket.id, member: to, expires: Date.now() + 120_000 });
+        // A new login replaces any delete that was still waiting.
+        await db.pendingSipWipe.deleteMany({ where: { userId: to, serverId } });
+        this.io.to(userRoom(to)).emit('prov:request', { provisionId, serverId, serverName: server.name, from: me });
+        ack({ ok: true, provisionId });
+      } catch {
+        ack({ ok: false, error: 'Could not start the transfer.' });
+      }
+    });
+
+    socket.on('prov:signal', (sig) => {
+      const p = sig && typeof sig.provisionId === 'string' ? this.provisions.get(sig.provisionId) : undefined;
+      if (!p || p.expires < Date.now()) return;
+      if (sig.description && (typeof sig.description.sdp !== 'string' || sig.description.sdp.length > 20_000)) return;
+      const clean = {
+        provisionId: sig.provisionId,
+        description: sig.description ? { type: sig.description.type, sdp: sig.description.sdp } : undefined,
+        candidate: sig.candidate,
+      };
+      if (socket.id === p.adminSocket) {
+        if (p.memberSocket) this.io.to(p.memberSocket).emit('prov:signal', clean);
+        else this.io.to(userRoom(p.member)).emit('prov:signal', clean);
+      } else if (me.id === p.member) {
+        p.memberSocket ??= socket.id;
+        if (p.memberSocket !== socket.id) return;
+        this.io.to(p.adminSocket).emit('prov:signal', clean);
+      }
+    });
+
+    socket.on('prov:finish', ({ provisionId }) => {
+      const p = this.provisions.get(provisionId);
+      if (!p || (socket.id !== p.adminSocket && socket.id !== p.memberSocket)) return;
+      this.provisions.delete(provisionId);
+      const other = socket.id === p.adminSocket ? (p.memberSocket ?? userRoom(p.member)) : p.adminSocket;
+      this.io.to(other).emit('prov:cancelled', { provisionId });
+    });
+
+    socket.on('prov:revoke', async ({ serverId, to }, ack) => {
+      try {
+        if (!isAdminRole(await roleIn(me.id, serverId))) return ack({ ok: false, error: 'Only admins can remove SIP logins.' });
+        if (!(await roleIn(to, serverId))) return ack({ ok: false, error: 'They are not in this server.' });
+        // Stored until their app confirms. Contains no SIP data, only who and which server.
+        await db.pendingSipWipe.upsert({
+          where: { userId_serverId: { userId: to, serverId } },
+          create: { userId: to, serverId },
+          update: { createdAt: new Date() },
+        });
+        this.io.to(userRoom(to)).emit('prov:wipe', { serverId });
+        ack({ ok: true, delivered: this.isOnline(to) });
+      } catch {
+        ack({ ok: false, error: 'Could not remove the login.' });
+      }
+    });
+
+    socket.on('prov:wiped', async ({ serverId }) => {
+      if (typeof serverId === 'string') await db.pendingSipWipe.deleteMany({ where: { userId: me.id, serverId } }).catch(() => {});
+    });
+
+    // Deliver deletes that were waiting while this user was offline (the app asks once it is listening).
+    socket.on('prov:pending', async () => {
+      const rows = await db.pendingSipWipe.findMany({ where: { userId: me.id } });
+      for (const r of rows) socket.emit('prov:wipe', { serverId: r.serverId });
+    });
+
     socket.on('disconnect', () => {
       this.leaveVoice(socket);
       const n = (this.online.get(me.id) ?? 1) - 1;
@@ -228,6 +321,11 @@ export class Realtime {
         }
       }
     });
+  }
+
+  private expireProvisions() {
+    const now = Date.now();
+    for (const [id, p] of this.provisions) if (p.expires < now) this.provisions.delete(id);
   }
 
   private async sendVoiceSnapshot(socket: Sock, serverIds: string[]) {
