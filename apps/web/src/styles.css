@@ -182,3 +182,7 @@ legend { font-weight: 600; margin-bottom: 6px; }
   .sidebar { width: 200px; }
   .call-card { left: 12px; right: 12px; width: auto; }
 }
+
+.via { font-size: 12px; padding: 2px 8px; border-radius: 10px; background: var(--bg-3); color: var(--muted); }
+.via.sip { color: var(--accent); }
+.via.p2p { color: var(--warn); }

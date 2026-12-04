@@ -52,6 +52,8 @@ model Channel {
   /// text | voice | dm
   kind         String
   position     Int             @default(0)
+  /// Voice channels: secret part of the channel's SIP address (sip:<sipKey>@voice-domain)
+  sipKey       String?         @unique
   createdAt    DateTime        @default(now())
   messages     Message[]
   participants DmParticipant[]

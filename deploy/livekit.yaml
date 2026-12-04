@@ -1,0 +1,19 @@
+# LiveKit media server: one room per voice channel, shared by SIP and app users.
+# Keys and the webhook secret come from the environment (see docker-compose.yml).
+port: 7880
+bind_addresses: ["0.0.0.0"]   # Caddy (TLS) proxies to this. Do NOT open TCP 7880 on the firewall.
+rtc:
+  tcp_port: 7881                 # fallback for networks that block UDP
+  port_range_start: 50000
+  port_range_end: 50200
+  use_external_ip: true
+redis:
+  address: 127.0.0.1:6379
+webhook:
+  urls:
+    - http://127.0.0.1:4000/api/livekit/webhook
+room:
+  empty_timeout: 60
+  max_participants: 100
+logging:
+  level: info

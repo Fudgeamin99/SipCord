@@ -23,3 +23,8 @@
 		file_server
 	}
 }
+
+# Voice server signaling (WebRTC). Media flows directly on UDP 50000-50200 / TCP 7881.
+voice.{$SIPCORD_DOMAIN} {
+	reverse_proxy host.docker.internal:7880
+}

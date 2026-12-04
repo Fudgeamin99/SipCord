@@ -12,7 +12,9 @@ A chat app with servers, text channels, direct messages and voice. Calls can use
 | --- | --- |
 | Call a number, extension or SIP address | Your SIP account, through your SBC/PBX |
 | Call another SipCord user | **SIP first**: through SIP when you both have a SIP address; otherwise a **direct** WebRTC call in the app |
-| Voice channel | Peer-to-peer mesh today; moving to a LiveKit media server + SIP gateway so SIP and app users share one room (in progress) |
+| Voice channel | One shared room per channel on a **LiveKit** voice server. Users with a SIP account dial in **through their own SBC/PBX**; everyone else joins from the app. SIP and app users hear each other. |
+
+Voice channel failover, per user: **SBC/PBX → app (same room) → peer-to-peer** with other app users if the voice server itself is down.
 
 "How calls connect" in Settings lets each user choose *SIP first* (default), *SIP only* or *direct only*. The decision logic is in `packages/shared/src/routing.ts` and is unit-tested.
 
@@ -31,14 +33,16 @@ npm test
 
 ## Deploy
 
-`deploy/` has a Docker Compose stack: Caddy (automatic HTTPS), the server, PostgreSQL and coturn.
+`deploy/` has a Docker Compose stack: Caddy (automatic HTTPS), the server, PostgreSQL, coturn, and the LiveKit voice server with its SIP gateway.
 
 ```bash
 cd deploy && cp .env.example .env   # set your domain and three random secrets
 docker compose up -d --build
 ```
 
-Open TCP 80/443, TCP+UDP 3478 and UDP 49160–49200 on the firewall.
+Point `chat.example.com`, `voice.chat.example.com` and `voice-sip.chat.example.com` at the host. Firewall ports are listed in [docs/connect-your-pbx.md](docs/connect-your-pbx.md#ports-on-the-sipcord-host).
+
+Without LiveKit settings the server still runs; voice channels then use peer-to-peer only.
 
 ## Connecting your SBC or PBX
 
@@ -47,6 +51,8 @@ Each user enters their own account in **Settings → Voice & calling**:
 - **WebSocket server**: the WSS address of your SBC/PBX, e.g. `wss://pbx.example.com:8089/ws` (Asterisk) or `wss://sbc.example.com:7443` (FreeSWITCH)
 - **SIP address**: e.g. `sip:1042@pbx.example.com`
 - **Auth username / password**
+
+Full Asterisk, FreeSWITCH and SBC setup, including the route for voice channels: **[docs/connect-your-pbx.md](docs/connect-your-pbx.md)**.
 
 Your SBC/PBX must allow SIP over secure WebSocket with WebRTC media (DTLS-SRTP, ICE, Opus or G.711). For Asterisk that is a PJSIP endpoint with `webrtc=yes` and a `transport-wss`; for FreeSWITCH, the `wss-binding` on a Sofia profile.
 
@@ -60,6 +66,7 @@ Built in:
 - **SIP passwords never reach the SipCord server.** They are encrypted on the device: AES-GCM with a non-extractable WebCrypto key in the browser, the OS keychain (Electron `safeStorage`) on desktop
 - Every API and socket action checks membership of the server or conversation
 - Rate limits on sign-up, sign-in, invites, messages, calls and signaling; request size limits; input validation with zod
+- Voice channels: each has a secret SIP address, and every SIP join needs a one-time ticket from a signed-in app user (60-second window, matched on the caller's SIP user). Anyone else is removed. App tokens last 10 minutes and allow microphone audio in one room only. LiveKit webhooks are signature-checked
 - TURN credentials are short-lived (6 hours) and signed per user; the relay refuses to reach private networks
 - Strict Content-Security-Policy; desktop app runs sandboxed with context isolation and only grants microphone access
 

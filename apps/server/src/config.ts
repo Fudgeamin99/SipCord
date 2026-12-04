@@ -13,6 +13,16 @@ export const config = {
   maxVoiceParticipants: Number(process.env.MAX_VOICE_PARTICIPANTS ?? 8),
   /** Set when running behind a reverse proxy (Caddy/nginx) so rate limits see real client IPs. */
   trustProxy: process.env.TRUST_PROXY === 'true',
+  /** LiveKit media server for voice channels. Leave empty to use peer-to-peer voice only. */
+  livekit: {
+    url: process.env.LIVEKIT_URL ?? '', // wss://voice.example.com
+    apiKey: process.env.LIVEKIT_API_KEY ?? '',
+    apiSecret: process.env.LIVEKIT_API_SECRET ?? '',
+    /** Host name people's SBC/PBX dial to reach voice channels, e.g. voice-sip.example.com */
+    sipDomain: process.env.LIVEKIT_SIP_DOMAIN ?? '',
+    /** Require SRTP on SIP legs into voice channels (recommended once your SBC/PBX supports it). */
+    requireSrtp: process.env.LIVEKIT_SIP_REQUIRE_SRTP === 'true',
+  },
   rateLimitPerMinute: Number(process.env.RATE_LIMIT_PER_MINUTE ?? 300),
 };
 

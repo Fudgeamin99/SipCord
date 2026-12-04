@@ -1,11 +1,12 @@
 import type { Server as HttpServer } from 'node:http';
 import { Server, type Socket } from 'socket.io';
-import type { ClientToServerEvents, PublicUser, ServerToClientEvents } from '@app/shared';
+import type { ClientToServerEvents, PublicUser, ServerToClientEvents, VoiceMember } from '@app/shared';
 import { channelForUser, contactIds } from './access';
 import { verifyToken } from './auth';
 import { config } from './config';
 import { db } from './db';
 import { toMessage, toPublicUser } from './mappers';
+import { ROOM_PREFIX, VoiceBridge } from './voiceBridge';
 
 type IO = Server<ClientToServerEvents, ServerToClientEvents>;
 type Sock = Socket<ClientToServerEvents, ServerToClientEvents, Record<string, never>, { user: PublicUser; serverIds: string[]; contacts: Set<string> }>;
@@ -24,13 +25,18 @@ export class Realtime {
   readonly io: IO;
   /** userId -> number of connected sockets */
   private online = new Map<string, number>();
-  /** channelId -> (userId -> user) */
-  private voice = new Map<string, Map<string, PublicUser>>();
+  /** Peer-to-peer (mesh) voice: channelId -> (userId -> member) */
+  private voice = new Map<string, Map<string, VoiceMember>>();
+  /** Media-server voice (SIP + app users in one room) */
+  readonly bridge: VoiceBridge;
   /** socketId -> voice channel it is in */
   private socketVoice = new Map<string, string>();
   private calls = new Map<string, ActiveCall>();
 
   constructor(http: HttpServer) {
+    this.bridge = new VoiceBridge((room, _members) => {
+      void this.onBridgeRoomChange(room);
+    });
     this.io = new Server(http, {
       cors: { origin: config.corsOrigins, credentials: true },
       maxHttpBufferSize: 64 * 1024,
@@ -188,18 +194,18 @@ export class Realtime {
     socket.on('voice:join', async (channelId, ack) => {
       const channel = await channelForUser(me.id, channelId);
       if (!channel || channel.kind !== 'voice' || !channel.serverId) return ack({ ok: false, error: 'Voice channel not found.' });
-      const room = this.voice.get(channelId) ?? new Map<string, PublicUser>();
+      const room = this.voice.get(channelId) ?? new Map<string, VoiceMember>();
       if (!room.has(me.id) && room.size >= config.maxVoiceParticipants) {
         return ack({ ok: false, error: `This channel is full (${config.maxVoiceParticipants} people).` });
       }
       this.leaveVoice(socket);
       const existing = [...room.values()].filter((u) => u.id !== me.id);
-      room.set(me.id, me);
+      room.set(me.id, { ...me, via: 'p2p' });
       this.voice.set(channelId, room);
       this.socketVoice.set(socket.id, channelId);
       socket.join(voiceRoom(channelId));
       socket.to(voiceRoom(channelId)).emit('voice:peer-joined', { channelId, user: me });
-      this.toServer(channel.serverId, 'voice:state', { channelId, users: [...room.values()] });
+      await this.emitVoiceState(channelId);
       ack({ ok: true, users: existing });
     });
 
@@ -225,9 +231,10 @@ export class Realtime {
   }
 
   private async sendVoiceSnapshot(socket: Sock, serverIds: string[]) {
-    for (const [channelId, users] of this.voice) {
-      const ch = await db.channel.findUnique({ where: { id: channelId }, select: { serverId: true } });
-      if (ch?.serverId && serverIds.includes(ch.serverId)) socket.emit('voice:state', { channelId, users: [...users.values()] });
+    const channels = await db.channel.findMany({ where: { kind: 'voice', serverId: { in: serverIds } }, select: { id: true, sipKey: true } });
+    for (const ch of channels) {
+      const users = await this.voiceMembers(ch.id, ch.sipKey);
+      if (users.length) socket.emit('voice:state', { channelId: ch.id, users });
     }
   }
 
@@ -242,8 +249,27 @@ export class Realtime {
     room.delete(me.id);
     if (room.size === 0) this.voice.delete(channelId);
     this.io.to(voiceRoom(channelId)).emit('voice:peer-left', { channelId, userId: me.id });
-    const ch = await db.channel.findUnique({ where: { id: channelId }, select: { serverId: true } });
-    if (ch?.serverId) this.toServer(ch.serverId, 'voice:state', { channelId, users: [...(room?.values() ?? [])] });
+    await this.emitVoiceState(channelId);
+  }
+
+  /** Everyone in a voice channel, whichever way they are connected. */
+  async voiceMembers(channelId: string, sipKey?: string | null): Promise<VoiceMember[]> {
+    const mesh = [...(this.voice.get(channelId)?.values() ?? [])];
+    if (sipKey === undefined) sipKey = (await db.channel.findUnique({ where: { id: channelId }, select: { sipKey: true } }))?.sipKey;
+    const bridged = sipKey ? this.bridge.membersOf(this.bridge.roomName(sipKey)) : [];
+    const seen = new Set(bridged.map((m) => m.id));
+    return [...bridged, ...mesh.filter((m) => !seen.has(m.id))];
+  }
+
+  async emitVoiceState(channelId: string) {
+    const ch = await db.channel.findUnique({ where: { id: channelId }, select: { serverId: true, sipKey: true } });
+    if (!ch?.serverId) return;
+    this.toServer(ch.serverId, 'voice:state', { channelId, users: await this.voiceMembers(channelId, ch.sipKey) });
+  }
+
+  private async onBridgeRoomChange(room: string) {
+    const ch = await db.channel.findUnique({ where: { sipKey: room.slice(ROOM_PREFIX.length) }, select: { id: true } });
+    if (ch) await this.emitVoiceState(ch.id);
   }
 
   private deliver(

@@ -59,11 +59,13 @@ export function Shell({ me, onMeChange, onSignOut }: { me: PublicUser; onMeChang
   useEffect(() => {
     if (socket.disconnected) socket.connect(); // React dev mode mounts twice; reopen after the first cleanup
     (async () => {
-      const [s, d, ice] = await Promise.all([
+      const [s, d, ice, voiceCfg] = await Promise.all([
         api<{ servers: ServerSummary[] }>('/api/servers'),
         api<{ dms: Channel[] }>('/api/dms'),
         api<{ iceServers: RTCIceServer[] }>('/api/ice'),
+        api<{ bridge: boolean; sip: boolean }>('/api/voice/config').catch(() => ({ bridge: false, sip: false })),
       ]);
+      calls.setVoiceBridge(voiceCfg);
       setServers(s.servers);
       setDms(d.dms);
       calls.setIceServers(ice.iceServers);
@@ -170,7 +172,10 @@ export function Shell({ me, onMeChange, onSignOut }: { me: PublicUser; onMeChang
             server={server}
             activeChannelId={view.channelId}
             voiceRooms={callState.voiceRooms}
-            onSelect={(c) => (c.kind === 'voice' ? calls.joinVoice(c.id).then(() => setView({ ...view, channelId: c.id })) : setView({ ...view, channelId: c.id }))}
+            onSelect={(c) => {
+              setView({ ...view, channelId: c.id });
+              if (c.kind === 'voice') void calls.joinVoice(c.id);
+            }}
             onChannelAdded={() => loadServer(server.id)}
           />
         ) : (
@@ -187,7 +192,7 @@ export function Shell({ me, onMeChange, onSignOut }: { me: PublicUser; onMeChang
           </div>
         )}
         {channel?.kind === 'voice' ? (
-          <VoiceView data={data} channel={channel} voice={callState.voice} members={server?.members ?? []} />
+          <VoiceView data={data} channel={channel} voice={callState.voice} members={server?.members ?? []} rooms={callState.voiceRooms} />
         ) : channel ? (
           <ChatView
             key={channel.id}
