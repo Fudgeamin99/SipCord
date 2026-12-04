@@ -29,6 +29,8 @@ services:
   setup:
     image: alpine:3.20
     restart: unless-stopped
+    # The NAS's own network, so it can look up your public IP for the call relay.
+    network_mode: host
     environment:
       DOMAIN: *domain
       TURN_SECRET: *turn_secret
@@ -68,8 +70,23 @@ services:
         rtp_port: 10000-10200
         use_external_ip: true
         EOF
+        # The call relay must tell callers your public IP (the NAS only knows its home address).
+        # Looked up each time the project starts; restart the project if your public IP changes.
+        LOCAL_IP=$$(ip route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<NF;i++) if($$i=="src") print $$(i+1)}')
+        PUBLIC_IP=$$(wget -qO- -T 10 https://api.ipify.org 2>/dev/null || wget -qO- -T 10 https://ifconfig.me/ip 2>/dev/null || true)
+        RELAY_ADDR=""
+        if [ -n "$$LOCAL_IP" ]; then
+          RELAY_ADDR="listening-ip=$$LOCAL_IP
+        relay-ip=$$LOCAL_IP"
+          if [ -n "$$PUBLIC_IP" ] && [ "$$PUBLIC_IP" != "$$LOCAL_IP" ]; then
+            RELAY_ADDR="$$RELAY_ADDR
+        external-ip=$$PUBLIC_IP/$$LOCAL_IP"
+          fi
+        fi
+        echo "Call relay: home address $${LOCAL_IP:-unknown}, public address $${PUBLIC_IP:-unknown}"
         cat > /cfg/turnserver.conf <<EOF
         listening-port=3478
+        $${RELAY_ADDR}
         fingerprint
         use-auth-secret
         static-auth-secret=$${TURN_SECRET}
@@ -149,7 +166,8 @@ services:
     restart: unless-stopped
     network_mode: host
     depends_on: [setup]
-    command: ["-c", "/cfg/turnserver.conf"]
+    # Give the settings step a moment to write this start's relay addresses.
+    entrypoint: ["sh", "-c", "sleep 8 && exec turnserver -c /cfg/turnserver.conf"]
     volumes: [config:/cfg:ro]
 
   redis:
