@@ -16,3 +16,4 @@ export const Gear = ({ size = 18 }: P) => svg(size, <><circle cx="12" cy="12" r=
 export const Keypad = ({ size = 18 }: P) => svg(size, <>{[6, 12, 18].flatMap((y) => [6, 12, 18].map((x) => <circle key={`${x}${y}`} cx={x} cy={y} r="1.2" />))}</>);
 export const Plus = ({ size = 18 }: P) => svg(size, <path d="M12 5v14M5 12h14" />);
 export const HangUp = ({ size = 20 }: P) => svg(size, <path d="M3 15c5-5 13-5 18 0l-2.5 2.5-3.5-1.5v-3a10 10 0 0 0-6 0v3L5.5 17.5z" />);
+export const Shield = ({ size = 18 }: P) => svg(size, <><path d="M12 3 4 6v6c0 5 3.5 8 8 9 4.5-1 8-4 8-9V6z" /><path d="m9 12 2 2 4-4" /></>);

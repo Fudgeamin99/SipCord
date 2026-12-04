@@ -10,7 +10,7 @@
     "typecheck": "tsc --noEmit -p .",
     "db:push": "prisma db push",
     "db:generate": "prisma generate",
-    "test": "vitest run"
+    "test": "vitest run --no-file-parallelism"
   },
   "dependencies": {
     "@app/shared": "*",

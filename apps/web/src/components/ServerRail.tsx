@@ -1,5 +1,5 @@
 import type { ServerSummary } from '@app/shared';
-import { Logo, Plus } from './icons';
+import { Logo, Plus, Shield } from './icons';
 
 export const initials = (name: string) =>
   name.split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0]!.toUpperCase()).join('') || '?';
@@ -10,6 +10,8 @@ export function ServerRail(props: {
   onDms: () => void;
   onServer: (id: string) => void;
   onAdd: () => void;
+  isOperator?: boolean;
+  onControl?: () => void;
 }) {
   return (
     <nav className="rail" aria-label="Servers">
@@ -25,6 +27,12 @@ export function ServerRail(props: {
       <button className="rail-item add" onClick={props.onAdd} aria-label="Create or join a server" title="Add a server">
         <Plus />
       </button>
+      {props.isOperator && (
+        <button className={`rail-item rail-control ${props.active === 'control' ? 'active' : ''}`} onClick={props.onControl}
+          aria-label="Server control panel" title="Server control panel">
+          <Shield size={22} />
+        </button>
+      )}
     </nav>
   );
 }

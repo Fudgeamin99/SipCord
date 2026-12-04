@@ -43,18 +43,161 @@ npm run dev:desktop    # optional: desktop app pointing at the dev web app
 npm test
 ```
 
-## Deploy
+## Deploy (quick start)
 
-`deploy/` has a Docker Compose stack: Caddy (automatic HTTPS), the server, PostgreSQL, coturn, and the LiveKit voice server with its SIP gateway.
+Everything runs from one Docker Compose file: Caddy (automatic HTTPS), the SipCord server, PostgreSQL, coturn (call relay), and the LiveKit voice server with its SIP gateway. You need a Linux server with Docker, and a domain.
+
+**1. DNS.** Point three A records at the server's IP: `chat.example.com`, `voice.chat.example.com` and `voice-sip.chat.example.com`.
+
+**2. Get the files.** Download `SipCord-<version>-server-and-deploy.tar.gz` from the [latest release](https://github.com/Fudgeamin99/SipCord/releases/latest) and unpack it on the server (or clone this repo).
 
 ```bash
-cd deploy && cp .env.example .env   # set your domain and three random secrets
-docker compose up -d --build
+mkdir sipcord && tar -xzf SipCord-*-server-and-deploy.tar.gz -C sipcord
+cd sipcord/deploy
 ```
 
-Point `chat.example.com`, `voice.chat.example.com` and `voice-sip.chat.example.com` at the host. Firewall ports are listed in [docs/connect-your-pbx.md](docs/connect-your-pbx.md#ports-on-the-sipcord-host).
+**3. Settings.** Copy the example and fill it in. Make each secret with `openssl rand -base64 48`.
 
-Without LiveKit settings the server still runs; voice channels then use peer-to-peer only.
+```bash
+cp .env.example .env && nano .env
+```
+
+```ini
+# Your domain, pointed at this server's IP address (A/AAAA record)
+SIPCORD_DOMAIN=chat.example.com
+# Your email (comma-separate several). These accounts get the server control panel.
+OPERATOR_EMAILS=you@example.com
+# Generate each secret with: openssl rand -base64 48
+POSTGRES_PASSWORD=
+JWT_SECRET=
+TURN_SECRET=
+# Voice channel server (LiveKit). Key: any short name; secret: openssl rand -base64 48
+LIVEKIT_API_KEY=sipcord
+LIVEKIT_API_SECRET=
+# Set to true once every SBC/PBX that dials in supports SRTP
+LIVEKIT_SIP_REQUIRE_SRTP=false
+```
+
+**4. Firewall.** Open TCP 80, 443, 7881; TCP+UDP 3478, 5060; UDP 49160–49200, 50000–50200, 10000–10200. Details: [docs/connect-your-pbx.md](docs/connect-your-pbx.md#ports-on-the-sipcord-host).
+
+**5. Start.**
+
+```bash
+docker compose up -d --build     # first start takes 5–10 minutes
+docker compose ps                # every service should be "running"
+```
+
+Open `https://chat.example.com`, create the account whose email you put in `OPERATOR_EMAILS`, and you'll see the **server control panel** (shield icon, bottom left).
+
+**Update later:** unpack the new release over the old folder (your `.env` stays), then run `docker compose up -d --build` again.
+
+Without the LiveKit settings the server still runs; voice channels then use peer-to-peer only.
+
+<details>
+<summary>The full <code>deploy/docker-compose.yml</code></summary>
+
+It uses the other files in `deploy/` (Caddyfile, livekit.yaml, turnserver.conf and the two Dockerfiles), so run it from that folder.
+
+```yaml
+# Production-style stack: run `cp .env.example .env`, fill it in, then `docker compose up -d --build`.
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: sipcord
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+      POSTGRES_DB: sipcord
+    volumes: [dbdata:/var/lib/postgresql/data]
+    # Not published to the host: only the server can reach it.
+
+  server:
+    build: { context: .., dockerfile: deploy/Dockerfile.server }
+    restart: unless-stopped
+    depends_on: [db]
+    environment:
+      DATABASE_URL: postgresql://sipcord:${POSTGRES_PASSWORD}@db:5432/sipcord
+      JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET}
+      CORS_ORIGINS: https://${SIPCORD_DOMAIN}
+      TURN_URLS: turn:${SIPCORD_DOMAIN}:3478?transport=udp,turn:${SIPCORD_DOMAIN}:3478?transport=tcp
+      TURN_SECRET: ${TURN_SECRET:?set TURN_SECRET}
+      TRUST_PROXY: "true"
+      OPERATOR_EMAILS: ${OPERATOR_EMAILS:-}
+      LIVEKIT_URL: wss://voice.${SIPCORD_DOMAIN}
+      LIVEKIT_API_KEY: ${LIVEKIT_API_KEY:?set LIVEKIT_API_KEY}
+      LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET:?set LIVEKIT_API_SECRET}
+      LIVEKIT_SIP_DOMAIN: voice-sip.${SIPCORD_DOMAIN}
+      LIVEKIT_SIP_REQUIRE_SRTP: ${LIVEKIT_SIP_REQUIRE_SRTP:-false}
+    # Only reachable from this machine (for LiveKit's webhooks); the public goes through Caddy.
+    ports: ["127.0.0.1:4000:4000"]
+
+  web:
+    build: { context: .., dockerfile: deploy/Dockerfile.web }
+    restart: unless-stopped
+    depends_on: [server]
+    environment:
+      SIPCORD_DOMAIN: ${SIPCORD_DOMAIN:?set SIPCORD_DOMAIN}
+    ports: ["80:80", "443:443"]
+    volumes: [caddydata:/data]
+    extra_hosts: ["host.docker.internal:host-gateway"]
+
+  turn:
+    image: coturn/coturn:4.6
+    restart: unless-stopped
+    network_mode: host
+    command: ["-c", "/etc/coturn/turnserver.conf", "--static-auth-secret=${TURN_SECRET}", "--realm=${SIPCORD_DOMAIN}"]
+    volumes: [./turnserver.conf:/etc/coturn/turnserver.conf:ro]
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    network_mode: host
+    command: ["redis-server", "--bind", "127.0.0.1", "--protected-mode", "yes"]
+
+  livekit:
+    image: livekit/livekit-server:v1.9
+    restart: unless-stopped
+    network_mode: host
+    depends_on: [redis]
+    command: ["--config", "/etc/livekit.yaml"]
+    environment:
+      LIVEKIT_KEYS: "${LIVEKIT_API_KEY}: ${LIVEKIT_API_SECRET}"
+    volumes: [./livekit.yaml:/etc/livekit.yaml:ro]
+
+  livekit-sip:
+    image: livekit/sip:latest
+    restart: unless-stopped
+    network_mode: host
+    depends_on: [redis, livekit]
+    environment:
+      SIP_CONFIG_BODY: |
+        api_key: ${LIVEKIT_API_KEY}
+        api_secret: ${LIVEKIT_API_SECRET}
+        ws_url: ws://127.0.0.1:7880
+        redis:
+          address: 127.0.0.1:6379
+        sip_port: 5060
+        rtp_port: 10000-10200
+        use_external_ip: true
+
+volumes:
+  dbdata:
+  caddydata:
+```
+
+</details>
+
+## Server control panel
+
+The people whose emails are in `OPERATOR_EMAILS` get a control panel inside the normal app. It's not a separate app. It shows:
+
+- **Health**: database, voice server, SIP gateway and call relay, each green, red or "not set up".
+- **Activity**: people online, who's in voice (SIP, app, peer-to-peer), calls in progress, accounts, groups, messages today, memory and load.
+- **People**: search accounts, **sign someone out everywhere**, **suspend** or restore an account. Suspending drops their connection at once and blocks sign-in.
+- **Groups**: search groups and delete one.
+- **Settings**: turn new sign-ups off. People with an account can still sign in.
+
+It never shows passwords, message text or SIP logins. SIP logins are never on the server at all.
 
 ## Releases and updates
 

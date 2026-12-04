@@ -3,7 +3,7 @@ import { Server, type Socket } from 'socket.io';
 import type { ClientToServerEvents, PublicUser, ServerToClientEvents, VoiceMember } from '@app/shared';
 import { channelForUser, contactIds, isAdminRole, roleIn } from './access';
 import crypto from 'node:crypto';
-import { verifyToken } from './auth';
+import { userForToken } from './auth';
 import { config } from './config';
 import { db } from './db';
 import { toMessage, toPublicUser } from './mappers';
@@ -57,10 +57,9 @@ export class Realtime {
 
     this.io.use(async (socket, next) => {
       const token = (socket.handshake.auth as { token?: string })?.token ?? '';
-      const userId = verifyToken(token);
-      if (!userId) return next(new Error('unauthorized'));
-      const user = await db.user.findUnique({ where: { id: userId } });
+      const user = await userForToken(token);
       if (!user) return next(new Error('unauthorized'));
+      const userId = user.id;
       // Load everything the connection needs up front, so no event arrives before handlers exist.
       const memberships = await db.member.findMany({ where: { userId }, select: { serverId: true } });
       const data = (socket as Sock).data;
@@ -71,6 +70,29 @@ export class Realtime {
     });
 
     this.io.on('connection', (s) => this.onConnection(s as Sock));
+  }
+
+  /** Live numbers for the control panel. */
+  stats() {
+    let meshVoice = 0;
+    for (const m of this.voice.values()) meshVoice += m.size;
+    return {
+      onlineUsers: [...this.online.values()].filter((n) => n > 0).length,
+      connections: [...this.online.values()].reduce((a, b) => a + b, 0),
+      activeCalls: [...this.calls.values()].filter((c) => c.accepted).length,
+      meshVoiceUsers: meshVoice,
+      ...this.bridge.stats(),
+    };
+  }
+
+  /** Drops every connection a user has (after a suspend or "sign out everywhere"). */
+  disconnectUser(userId: string) {
+    this.io.in(userRoom(userId)).disconnectSockets(true);
+  }
+
+  /** After a group is deleted, members reconnect so their live state forgets it. */
+  disconnectServer(serverId: string) {
+    this.io.in(serverRoom(serverId)).disconnectSockets(true);
   }
 
   isOnline(userId: string) {

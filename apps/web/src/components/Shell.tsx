@@ -5,6 +5,7 @@ import { openSocket, type AppSocket } from '../lib/socket';
 import { CallController } from '../calling/controller';
 import { attachProvisionReceiver } from '../calling/provision';
 import { useCalls } from '../calling/useCalls';
+import { ControlPanel } from './ControlPanel';
 import { ServerRail } from './ServerRail';
 import { ChannelSidebar, DmSidebar } from './Sidebars';
 import { ChatView } from './ChatView';
@@ -16,7 +17,10 @@ import { SettingsModal } from './SettingsModal';
 import { CallOverlay, DialerModal } from './CallOverlay';
 import { UpdateBanner } from './UpdateBanner';
 
-export type View = { kind: 'server'; serverId: string; channelId: string | null } | { kind: 'dms'; channelId: string | null };
+export type View =
+  | { kind: 'server'; serverId: string; channelId: string | null }
+  | { kind: 'dms'; channelId: string | null }
+  | { kind: 'control'; channelId: null };
 
 export interface AppData {
   me: PublicUser;
@@ -25,7 +29,7 @@ export interface AppData {
   calls: CallController;
 }
 
-export function Shell({ me, onMeChange, onSignOut }: { me: PublicUser; onMeChange: (u: PublicUser) => void; onSignOut: () => void }) {
+export function Shell({ me, isOperator, onMeChange, onSignOut }: { me: PublicUser; isOperator: boolean; onMeChange: (u: PublicUser) => void; onSignOut: () => void }) {
   const socket = useMemo(() => openSocket(getToken()!), []);
   const calls = useMemo(() => new CallController(socket, me), [socket]); // eslint-disable-line react-hooks/exhaustive-deps
   const callState = useCalls(calls);
@@ -99,7 +103,21 @@ export function Shell({ me, onMeChange, onSignOut }: { me: PublicUser; onMeChang
       subs.push([ev, fn]);
     };
     on('connect', () => setConnected(true));
-    on('disconnect', () => setConnected(false));
+    on('disconnect', (reason: string) => {
+      setConnected(false);
+      // The server dropped us on purpose (a group was deleted, or the account was signed out):
+      // reconnect, which either refreshes our groups or signs us out if the account was stopped.
+      if (reason === 'io server disconnect') {
+        socket.connect();
+        api<{ servers: ServerSummary[] }>('/api/servers')
+          .then((r) => {
+            setServers(r.servers);
+            const v = viewRef.current;
+            if (v.kind === 'server' && !r.servers.some((s) => s.id === v.serverId)) setView({ kind: 'dms', channelId: null });
+          })
+          .catch(() => {});
+      }
+    });
     on('connect_error', (e: Error) => {
       if (e.message === 'unauthorized') onSignOut();
     });
@@ -172,11 +190,20 @@ export function Shell({ me, onMeChange, onSignOut }: { me: PublicUser; onMeChang
     <div className="shell">
       <ServerRail
         servers={servers}
-        active={view.kind === 'server' ? view.serverId : 'dms'}
+        active={view.kind === 'server' ? view.serverId : view.kind}
+        isOperator={isOperator}
+        onControl={() => setView({ kind: 'control', channelId: null })}
         onDms={() => setView({ kind: 'dms', channelId: dms[0]?.id ?? null })}
         onServer={openServer}
         onAdd={() => setModal('add-server')}
       />
+      {view.kind === 'control' ? (
+        <main className="main">
+          <UpdateBanner />
+          <ControlPanel me={me} />
+        </main>
+      ) : (
+      <>
       <aside className="sidebar">
         {view.kind === 'server' && server ? (
           <ChannelSidebar
@@ -230,6 +257,8 @@ export function Shell({ me, onMeChange, onSignOut }: { me: PublicUser; onMeChang
       </main>
       {server && view.kind === 'server' && channel?.kind === 'text' && (
         <MemberList data={data} server={server} onMessage={openDmWith} voiceRooms={callState.voiceRooms} />
+      )}
+      </>
       )}
 
       {modal === 'add-server' && (
