@@ -9,8 +9,8 @@
 #      and for SIP voice:  TCP+UDP 5060      UDP 10000-10200
 # 4. Point chat.<domain>, voice.chat.<domain> and voice-sip.chat.<domain> at your home IP (DNS A records).
 #
-# If the NAS already uses ports 80/443 for its own web page, change "80:80" to "8080:80" and
-# "443:443" to "8443:443" under "web", and forward router ports 80 -> 8080 and 443 -> 8443.
+# If the NAS already uses ports 80/443 for its own web page, change HTTP_PORT to "8080" and
+# HTTPS_PORT to "8443" under "web", and forward router ports 80 -> 8080 and 443 -> 8443.
 
 x-settings:
   domain: &domain "chat.example.com"            # your domain
@@ -95,42 +95,50 @@ services:
         echo "SipCord settings written."
         exec sleep 2147483647
 
+  # Every service uses the NAS's own network: on some NAS systems Docker's private
+  # network has no internet access, which stops the web proxy getting certificates.
   db:
     image: postgres:16-alpine
     restart: unless-stopped
+    network_mode: host
+    # Only reachable from the NAS itself, on a port that won't clash with other databases.
+    command: ["postgres", "-c", "listen_addresses=127.0.0.1", "-p", "5433"]
     environment:
       POSTGRES_USER: sipcord
       POSTGRES_PASSWORD: *db_password
       POSTGRES_DB: sipcord
-    volumes: [dbdata:/var/lib/postgresql/data]
+    volumes: [database:/var/lib/postgresql/data]
 
   server:
     image: ghcr.io/fudgeamin99/sipcord-server:latest
     restart: unless-stopped
+    network_mode: host
     depends_on: [db]
     environment:
       SIPCORD_DOMAIN: *domain
       OPERATOR_EMAILS: *operator
       DB_PASSWORD: *db_password
+      DB_HOST: 127.0.0.1:5433
+      HOST: 127.0.0.1
       JWT_SECRET: *jwt_secret
       TURN_SECRET: *turn_secret
       LIVEKIT_API_KEY: sipcord
       LIVEKIT_API_SECRET: *voice_secret
+      LIVEKIT_API_URL: http://127.0.0.1:7880
       TRUST_PROXY: "true"
-    # Only reachable from the NAS itself (for the voice server's webhooks).
-    ports: ["127.0.0.1:4000:4000"]
 
   web:
     image: ghcr.io/fudgeamin99/sipcord-web:latest
     restart: unless-stopped
+    network_mode: host
     depends_on: [server]
     environment:
       SIPCORD_DOMAIN: *domain
-    ports: ["80:80", "443:443"]
-    # Some NAS systems give containers a broken DNS setting; use public DNS for getting certificates.
-    dns: [1.1.1.1, 8.8.8.8]
+      SIPCORD_API: 127.0.0.1:4000
+      SIPCORD_VOICE: 127.0.0.1:7880
+      HTTP_PORT: "80"
+      HTTPS_PORT: "443"
     volumes: [caddydata:/data]
-    extra_hosts: ["host.docker.internal:host-gateway"]
 
   turn:
     image: coturn/coturn:4.6
@@ -164,5 +172,5 @@ services:
 
 volumes:
   config:
-  dbdata:
+  database:
   caddydata:

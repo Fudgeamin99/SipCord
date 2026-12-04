@@ -9,6 +9,8 @@ const hasLivekitKeys = !!(process.env.LIVEKIT_API_KEY && process.env.LIVEKIT_API
 
 export const config = {
   port: Number(process.env.PORT ?? 4000),
+  /** Address to listen on. The NAS setup uses 127.0.0.1 so only the web proxy on the same machine can reach it. */
+  host: process.env.HOST ?? '0.0.0.0',
   jwtSecret: process.env.JWT_SECRET ?? 'dev-only-secret-change-me',
   corsOrigins: list(fromDomain(process.env.CORS_ORIGINS, `https://${domain},file://,null`) ?? 'http://localhost:5173'),
   turnUrls: list(fromDomain(process.env.TURN_URLS, `turn:${domain}:3478?transport=udp,turn:${domain}:3478?transport=tcp`)),
@@ -21,6 +23,8 @@ export const config = {
   /** LiveKit media server for voice channels. Leave empty to use peer-to-peer voice only. */
   livekit: {
     url: (hasLivekitKeys ? fromDomain(process.env.LIVEKIT_URL, `wss://voice.${domain}`) : process.env.LIVEKIT_URL) ?? '', // wss://voice.example.com
+    /** Where the server itself calls the voice server's API, if not the public address (e.g. http://127.0.0.1:7880). */
+    apiUrl: process.env.LIVEKIT_API_URL ?? '',
     apiKey: process.env.LIVEKIT_API_KEY ?? '',
     apiSecret: process.env.LIVEKIT_API_SECRET ?? '',
     /** Host name people's SBC/PBX dial to reach voice channels, e.g. voice-sip.example.com */

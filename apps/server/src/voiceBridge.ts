@@ -39,7 +39,7 @@ export class VoiceBridge {
     const c = config.livekit;
     this.enabled = !!(c.url && c.apiKey && c.apiSecret);
     if (!this.enabled) return;
-    const http = c.url.replace(/^ws/, 'http');
+    const http = c.apiUrl || c.url.replace(/^ws/, 'http');
     this.rooms = new RoomServiceClient(http, c.apiKey, c.apiSecret);
     this.sip = new SipClient(http, c.apiKey, c.apiSecret);
     this.webhooks = new WebhookReceiver(c.apiKey, c.apiSecret);
