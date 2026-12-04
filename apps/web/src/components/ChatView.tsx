@@ -8,6 +8,8 @@ import { EmojiPicker, ForwardModal, GifPicker, QUICK_REACTIONS, type ForwardTarg
 import { api } from '../lib/api';
 import { addReminder, isBookmarked, loadBookmarks, removeBookmark, toSaved, toggleBookmark, tomorrowMorning, type SavedMessage } from '../lib/saved';
 
+const MENU_REACTIONS = ['😆', '❤️', '👍', '🤓'];
+
 const time = (iso: string) => new Date(iso).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 const when = (iso: string) => new Date(iso).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' });
 
@@ -158,18 +160,7 @@ export function ChatView(props: {
     const mine = m.author.id === me.id;
     const text = m.kind === 'text';
     const items: (MenuItem | null)[] = [
-      {
-        label: 'Add Reaction',
-        submenu: [
-          ...['👍', '❤️', '😆', '😮', '😢', '🔥', '🎉', '👀'].map((e) => ({
-            label: e,
-            checked: m.reactions?.find((r) => r.emoji === e)?.userIds.includes(me.id) || undefined,
-            onSelect: () => react(m, e),
-          })),
-          null,
-          { label: 'More emoji…', onSelect: () => setPicker({ m, x: menuPos.current.x, y: menuPos.current.y }) },
-        ],
-      },
+      { label: 'Add Reaction', onSelect: () => setPicker({ m, x: menuPos.current.x + 220, y: menuPos.current.y }) },
     ];
     if (mine && text) items.push({ label: 'Edit Message', onSelect: () => setEditing({ id: m.id, text: m.content }) });
     items.push(
@@ -446,7 +437,25 @@ export function ChatView(props: {
       </div>
       {error && <p className="error pad" role="alert">{error}</p>}
 
-      {menu && <ContextMenu title="Message" items={menuItems(menu.m)} x={menu.x} y={menu.y} onClose={() => setMenu(null)} />}
+      {menu && (
+        <ContextMenu
+          title="Message"
+          items={menuItems(menu.m)}
+          x={menu.x}
+          y={menu.y}
+          onClose={() => setMenu(null)}
+          header={
+            <div className="menu-reacts" role="group" aria-label="Quick reactions">
+              {MENU_REACTIONS.map((e) => {
+                const on = menu.m.reactions?.find((r) => r.emoji === e)?.userIds.includes(me.id) ?? false;
+                return (
+                  <button key={e} className={`menu-react ${on ? 'on' : ''}`} aria-label={`React ${e}`} aria-pressed={on} onClick={() => { react(menu.m, e); setMenu(null); }}>{e}</button>
+                );
+              })}
+            </div>
+          }
+        />
+      )}
       {picker && (
         <EmojiPicker
           x={picker.x}

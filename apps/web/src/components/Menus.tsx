@@ -17,7 +17,7 @@ export interface MenuItem {
 }
 
 /** A right-click style menu. `null` entries draw a divider. */
-export function ContextMenu(props: { title: string; items: (MenuItem | null)[]; x: number; y: number; onClose: () => void }) {
+export function ContextMenu(props: { title: string; items: (MenuItem | null)[]; x: number; y: number; onClose: () => void; header?: React.ReactNode }) {
   const ref = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState({ left: props.x, top: props.y });
 
@@ -48,7 +48,7 @@ export function ContextMenu(props: { title: string; items: (MenuItem | null)[]; 
 
   return (
     <div ref={ref} className="context-menu" role="menu" aria-label={`${props.title} options`} style={pos} onContextMenu={(e) => e.preventDefault()}>
-      <div className="menu-title">{props.title}</div>
+      {props.header ?? <div className="menu-title">{props.title}</div>}
       <MenuItems items={props.items} onClose={props.onClose} />
     </div>
   );

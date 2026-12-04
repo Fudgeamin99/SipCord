@@ -333,3 +333,7 @@ table.grid td.actions .btn + .btn { margin-left: 6px; }
 .menu-arrow { font-size: 16px; color: var(--muted); }
 .context-menu.submenu { position: absolute; left: calc(100% + 4px); top: -6px; }
 .menu-item:disabled { opacity: .5; cursor: default; }
+.menu-reacts { display: flex; gap: 6px; padding: 2px 2px 8px; margin-bottom: 4px; border-bottom: 1px solid var(--line); }
+.menu-react { flex: 1; height: 40px; font-size: 20px; background: var(--bg-3); border: 1px solid transparent; border-radius: 8px; }
+.menu-react:hover { background: var(--line); }
+.menu-react.on { border-color: var(--accent); background: rgba(45, 212, 191, .12); }
