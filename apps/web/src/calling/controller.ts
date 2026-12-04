@@ -1,5 +1,7 @@
 import { SessionState, type Invitation } from 'sip.js';
-import { chooseRoute, type PublicUser, type SignalPayload } from '@app/shared';
+import { Room, RoomEvent, Track, DisconnectReason } from 'livekit-client';
+import { chooseRoute, type PublicUser, type SignalPayload, type VoiceMember } from '@app/shared';
+import { api } from '../lib/api';
 import type { AppSocket } from '../lib/socket';
 import { loadCallSettings, loadSip, type SipAccount } from '../lib/settings';
 import { getMicrophone, setMuted, stopStream } from './media';
@@ -25,8 +27,12 @@ export type IncomingCall =
 
 export interface VoiceState {
   channelId: string;
-  users: PublicUser[];
+  users: VoiceMember[];
   muted: boolean;
+  /** How *I* am connected: through my SBC/PBX, the app to the voice server, or peer-to-peer */
+  via: 'connecting' | 'sip' | 'app' | 'p2p';
+  note?: string;
+  /** Peer-to-peer mode only: connection state per peer */
   connected: Record<string, RTCPeerConnectionState>;
 }
 
@@ -36,7 +42,7 @@ export interface CallSnapshot {
   incoming: IncomingCall | null;
   voice: VoiceState | null;
   /** Who is in each voice channel (for the sidebar) */
-  voiceRooms: Record<string, PublicUser[]>;
+  voiceRooms: Record<string, VoiceMember[]>;
   error: string | null;
 }
 
@@ -55,6 +61,12 @@ export class CallController {
   private direct?: PeerLink;
   private voicePeers = new Map<string, PeerLink>();
   private voiceMic: MediaStream | null = null;
+  private lkRoom?: Room;
+  private bridge = { bridge: false, sip: false };
+  /** Bumped on every join/leave so late callbacks from an old attempt are ignored */
+  private voiceEpoch = 0;
+  /** True while the SIP session belongs to a voice channel (not a 1:1 call) */
+  private voiceOwnsSip = false;
 
   constructor(private socket: AppSocket, private me: PublicUser) {
     socket.on('call:incoming', (c) => {
@@ -115,6 +127,10 @@ export class CallController {
 
   setIceServers(servers: RTCIceServer[]) {
     this.iceServers = servers;
+  }
+
+  setVoiceBridge(cfg: { bridge: boolean; sip: boolean }) {
+    this.bridge = cfg;
   }
 
   // ---- SIP account -------------------------------------------------------------
@@ -184,6 +200,7 @@ export class CallController {
   private callSip(target: string, name: string, note: string) {
     const client = this.sipClient;
     if (!client) return this.set({ error: 'SIP is not connected.' });
+    if (client.busy) return this.set({ error: 'Your SIP line is in use by a voice channel. Leave it first.' });
     const id = uid();
     this.set({ call: { id, route: 'sip', direction: 'out', peerName: name, status: 'ringing', muted: false, note } });
     try {
@@ -295,15 +312,128 @@ export class CallController {
   }
 
   // ---- Voice channels ------------------------------------------------------------------
+  //
+  // Order of preference:
+  //   1. SIP: my app dials the channel's SIP address through MY SBC/PBX into the voice server
+  //   2. App: I join the same voice-server room over WebRTC (also the failover if my SBC/PBX drops)
+  //   3. Peer-to-peer mesh between app users (if the voice server itself is unavailable)
+  // Everyone in 1 and 2 is in the same room, so SIP and non-SIP users hear each other.
+
   async joinVoice(channelId: string) {
     if (this.snap.voice?.channelId === channelId) return;
     this.leaveVoice();
+    const epoch = ++this.voiceEpoch;
+    const pref = loadCallSettings().routing;
+    this.set({ voice: { channelId, users: this.snap.voiceRooms[channelId] ?? [], muted: false, via: 'connecting', connected: {} } });
+
+    let note: string | undefined;
+    if (this.bridge.bridge) {
+      const canSip = this.bridge.sip && this.sipRegistered && !this.sipClient?.busy && pref !== 'direct-only';
+      if (canSip) {
+        if (await this.joinVoiceViaSip(channelId, epoch)) return;
+        if (epoch !== this.voiceEpoch) return;
+        if (pref === 'sip-only') {
+          this.leaveVoice();
+          return this.set({ error: 'Could not join this voice channel through your SIP account.' });
+        }
+        note = 'Your SBC/PBX did not connect, so you joined through the app.';
+      }
+      if (await this.joinVoiceViaApp(channelId, epoch, note)) return;
+      if (epoch !== this.voiceEpoch) return;
+      note = 'The voice server is unreachable, so you are connected peer-to-peer with other app users.';
+    }
+    if (pref === 'sip-only' && this.bridge.bridge) {
+      this.leaveVoice();
+      return this.set({ error: 'The voice server is unreachable and your settings allow SIP only.' });
+    }
+    await this.joinVoiceMesh(channelId, epoch, note);
+  }
+
+  private async joinVoiceViaSip(channelId: string, epoch: number): Promise<boolean> {
+    const client = this.sipClient!;
+    try {
+      const r = await api<{ sipAddress: string }>(`/api/voice/${channelId}/join`, { body: { mode: 'sip', callerUser: client.callerUser } });
+      if (epoch !== this.voiceEpoch) return false;
+      const established = await new Promise<boolean>((resolve) => {
+        const timer = setTimeout(() => resolve(false), 15_000);
+        let up = false;
+        this.voiceOwnsSip = true;
+        client.call(r.sipAddress, (state) => {
+          if (state === SessionState.Terminated) this.voiceOwnsSip = false;
+          if (state === SessionState.Established) {
+            up = true;
+            clearTimeout(timer);
+            resolve(true);
+          }
+          if (state === SessionState.Terminated) {
+            clearTimeout(timer);
+            if (!up) resolve(false);
+            // Dropped mid-call (SBC/PBX went down): fail over to the app path.
+            else if (epoch === this.voiceEpoch && this.snap.voice?.via === 'sip') this.failoverFromSip(channelId);
+          }
+        });
+      });
+      if (!established || epoch !== this.voiceEpoch) {
+        if (this.voiceOwnsSip) client.hangup();
+        return false;
+      }
+      this.set({ voice: { ...this.snap.voice!, via: 'sip', note: 'Connected through your SBC/PBX.' } });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  private async failoverFromSip(channelId: string) {
+    const epoch = ++this.voiceEpoch;
+    this.set({ voice: { ...this.snap.voice!, via: 'connecting', note: 'Your SBC/PBX dropped the call. Reconnecting through the app…' } });
+    if (await this.joinVoiceViaApp(channelId, epoch, 'Your SBC/PBX dropped the call, so you were moved to the app. You are still in the same channel.')) return;
+    if (epoch === this.voiceEpoch) await this.joinVoiceMesh(channelId, epoch, 'Your SBC/PBX and the voice server are unreachable. Connected peer-to-peer with app users.');
+  }
+
+  private async joinVoiceViaApp(channelId: string, epoch: number, note?: string): Promise<boolean> {
+    let room: Room | undefined;
+    try {
+      const { url, token } = await api<{ url: string; token: string }>(`/api/voice/${channelId}/join`, { body: { mode: 'app' } });
+      if (epoch !== this.voiceEpoch) return false;
+      const cs = loadCallSettings();
+      room = new Room({ audioCaptureDefaults: { noiseSuppression: cs.noiseSuppression, echoCancellation: cs.echoCancellation } });
+      room.on(RoomEvent.TrackSubscribed, (track) => {
+        if (track.kind === Track.Kind.Audio) document.body.appendChild(track.attach()).setAttribute('data-sipcord-audio', '');
+      });
+      room.on(RoomEvent.TrackUnsubscribed, (track) => track.detach().forEach((el) => el.remove()));
+      room.on(RoomEvent.Disconnected, (reason) => {
+        if (this.lkRoom !== room || epoch !== this.voiceEpoch) return;
+        this.lkRoom = undefined;
+        if (reason === DisconnectReason.CLIENT_INITIATED) return;
+        // Voice server lost: fall back to peer-to-peer with other app users.
+        const e = ++this.voiceEpoch;
+        this.joinVoiceMesh(channelId, e, 'Lost the voice server. Connected peer-to-peer with app users.');
+      });
+      await room.connect(url, token, { rtcConfig: cs.forceRelay ? { iceTransportPolicy: 'relay' } : undefined });
+      if (epoch !== this.voiceEpoch) {
+        await room.disconnect();
+        return false;
+      }
+      await room.localParticipant.setMicrophoneEnabled(true);
+      this.lkRoom = room;
+      this.set({ voice: { ...this.snap.voice!, via: 'app', note: note ?? 'Connected to the voice server through the app.' } });
+      return true;
+    } catch {
+      await room?.disconnect().catch(() => {});
+      return false;
+    }
+  }
+
+  private async joinVoiceMesh(channelId: string, epoch: number, note?: string) {
     try {
       this.voiceMic = await getMicrophone();
     } catch (e) {
+      this.leaveVoice();
       return this.set({ error: (e as Error).message });
     }
-    this.set({ voice: { channelId, users: [this.me], muted: false, connected: {} } });
+    if (epoch !== this.voiceEpoch) return stopStream(this.voiceMic);
+    this.set({ voice: { ...this.snap.voice!, via: 'p2p', note: note ?? 'Connected peer-to-peer with other app users.' } });
     const ack = await this.socket.emitWithAck('voice:join', channelId);
     if (!ack.ok) {
       this.leaveVoice();
@@ -314,8 +444,15 @@ export class CallController {
   }
 
   leaveVoice() {
-    if (!this.snap.voice) return;
-    this.socket.emit('voice:leave', this.snap.voice.channelId);
+    const v = this.snap.voice;
+    if (!v) return;
+    this.voiceEpoch++;
+    if (this.voiceOwnsSip) this.sipClient?.hangup();
+    this.voiceOwnsSip = false;
+    this.lkRoom?.disconnect().catch(() => {});
+    this.lkRoom = undefined;
+    document.querySelectorAll('[data-sipcord-audio]').forEach((el) => el.remove());
+    this.socket.emit('voice:leave', v.channelId);
     this.voicePeers.forEach((p) => p.close());
     this.voicePeers.clear();
     stopStream(this.voiceMic);
@@ -326,8 +463,11 @@ export class CallController {
   toggleVoiceMute() {
     const v = this.snap.voice;
     if (!v) return;
-    setMuted(this.voiceMic, !v.muted);
-    this.set({ voice: { ...v, muted: !v.muted } });
+    const muted = !v.muted;
+    if (v.via === 'sip') this.sipClient?.setMuted(muted);
+    else if (v.via === 'app') this.lkRoom?.localParticipant.setMicrophoneEnabled(!muted).catch(() => {});
+    else setMuted(this.voiceMic, muted);
+    this.set({ voice: { ...v, muted } });
   }
 
   private voiceLink(channelId: string, peerId: string) {

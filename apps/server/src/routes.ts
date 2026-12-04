@@ -8,6 +8,8 @@ import { db } from './db';
 import { toChannel, toMessage, toPublicUser } from './mappers';
 import { iceServersFor } from './turn';
 import type { Realtime } from './realtime';
+import { newSipKey } from './voiceBridge';
+import { config } from './config';
 
 const newInviteCode = () => crypto.randomBytes(5).toString('base64url');
 
@@ -86,6 +88,16 @@ export function registerRoutes(app: FastifyInstance, rt: Realtime) {
     return { token: signToken(user.id), user: toPublicUser(user) };
   });
 
+  // ---- LiveKit webhooks (signed with the LiveKit API secret) ------------------
+  app.register(async (hooks) => {
+    hooks.addContentTypeParser(['application/webhook+json', 'application/json'], { parseAs: 'string' }, (_req, body, done) => done(null, body));
+    hooks.post('/api/livekit/webhook', async (req, reply) => {
+      if (!rt.bridge.enabled) return reply.code(404).send({ error: 'Not enabled.' });
+      const ok = await rt.bridge.handleWebhook(String(req.body ?? ''), req.headers.authorization);
+      return ok ? { ok: true } : reply.code(401).send({ error: 'Bad signature.' });
+    });
+  });
+
   // ---- Everything below needs a signed-in user -----------------------------
   app.register(async (auth) => {
     auth.addHook('preHandler', requireUser);
@@ -141,7 +153,11 @@ export function registerRoutes(app: FastifyInstance, rt: Realtime) {
           inviteCode: newInviteCode(),
           members: { create: { userId: req.userId, role: 'owner' } },
           channels: {
-            create: TEMPLATES[body.data.template].map((c, i) => ({ ...c, position: i })),
+            create: TEMPLATES[body.data.template].map((c, i) => ({
+              ...c,
+              position: i,
+              sipKey: c.kind === 'voice' ? newSipKey() : null,
+            })),
           },
         },
       });
@@ -166,7 +182,9 @@ export function registerRoutes(app: FastifyInstance, rt: Realtime) {
       const count = await db.channel.count({ where: { serverId: server.id } });
       const name = body.data.kind === 'text' ? body.data.name.toLowerCase().replace(/\s+/g, '-') : body.data.name;
       const channel = toChannel(
-        await db.channel.create({ data: { serverId: server.id, name, kind: body.data.kind, position: count } }),
+        await db.channel.create({
+          data: { serverId: server.id, name, kind: body.data.kind, position: count, sipKey: body.data.kind === 'voice' ? newSipKey() : null },
+        }),
       );
       rt.toServer(server.id, 'channel:created', channel);
       return { channel };
@@ -209,6 +227,35 @@ export function registerRoutes(app: FastifyInstance, rt: Realtime) {
           take: 50,
         });
         return { messages: rows.reverse().map(toMessage) };
+      },
+    );
+
+    // ---- Voice channels on the media server --------------------------------------
+    auth.get('/api/voice/config', async () => ({ bridge: rt.bridge.enabled, sip: rt.bridge.sipEnabled }));
+
+    auth.post<{ Params: { id: string } }>(
+      '/api/voice/:id/join',
+      { config: { rateLimit: { max: 30, timeWindow: '1 minute' } } },
+      async (req, reply) => {
+        if (!rt.bridge.enabled) return reply.code(503).send({ error: 'The voice server is not set up.' });
+        const body = z
+          .object({ mode: z.enum(['app', 'sip']), callerUser: z.string().trim().min(1).max(64).regex(/^[^@\s:;]+$/).optional() })
+          .safeParse(req.body);
+        if (!body.success) return reply.code(400).send({ error: 'Bad request.' });
+        let channel = await channelForUser(req.userId, req.params.id);
+        if (!channel || channel.kind !== 'voice') return reply.code(404).send({ error: 'Voice channel not found.' });
+        if (!channel.sipKey) {
+          channel = { ...channel, ...(await db.channel.update({ where: { id: channel.id }, data: { sipKey: newSipKey() } })) };
+        }
+        const user = toPublicUser(await db.user.findUniqueOrThrow({ where: { id: req.userId } }));
+        const room = rt.bridge.roomName(channel.sipKey!);
+        if (body.data.mode === 'sip') {
+          if (!rt.bridge.sipEnabled) return reply.code(503).send({ error: 'SIP access to voice channels is not set up.' });
+          if (!body.data.callerUser) return reply.code(400).send({ error: 'Missing your SIP user.' });
+          rt.bridge.expectSipJoin(room, user, body.data.callerUser);
+          return { sipAddress: rt.bridge.sipAddress(channel.sipKey!) };
+        }
+        return { url: config.livekit.url, token: await rt.bridge.appToken(user, room) };
       },
     );
 

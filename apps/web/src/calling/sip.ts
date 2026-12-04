@@ -39,6 +39,15 @@ export class SipClient {
     return sipDomain(this.account.sipUri);
   }
 
+  /** The user part of my SIP address, which my PBX presents as the caller. */
+  get callerUser() {
+    return UserAgent.makeURI(this.account.sipUri)?.user ?? '';
+  }
+
+  get busy() {
+    return !!this.session;
+  }
+
   async start() {
     const a = this.account;
     const uri = UserAgent.makeURI(a.sipUri);

@@ -9,6 +9,12 @@ export interface PublicUser {
 
 export type PresenceStatus = 'online' | 'offline';
 
+/** How someone is connected to a voice channel */
+export type VoiceVia = 'sip' | 'app' | 'p2p';
+export interface VoiceMember extends PublicUser {
+  via: VoiceVia;
+}
+
 export interface ServerSummary {
   id: ID;
   name: string;
@@ -72,7 +78,7 @@ export interface ServerToClientEvents {
   'call:declined': (p: { callId: string; by: ID }) => void;
   'call:ended': (p: { callId: string; by: ID }) => void;
   'rtc:signal': (s: SignalPayload) => void;
-  'voice:state': (p: { channelId: ID; users: PublicUser[] }) => void;
+  'voice:state': (p: { channelId: ID; users: VoiceMember[] }) => void;
   'voice:peer-joined': (p: { channelId: ID; user: PublicUser }) => void;
   'voice:peer-left': (p: { channelId: ID; userId: ID }) => void;
   'error:message': (p: { message: string }) => void;
