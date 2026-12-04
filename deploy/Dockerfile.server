@@ -9,4 +9,4 @@ ENV NODE_ENV=production
 USER node
 EXPOSE 4000
 # DATABASE_URL can be given whole, or built from DB_PASSWORD (the NAS compose file does that).
-CMD ["sh", "-c", "export DATABASE_URL=\"${DATABASE_URL:-postgresql://sipcord:${DB_PASSWORD}@db:5432/sipcord}\" && npx -w @app/server prisma db push --skip-generate && npm start -w @app/server"]
+CMD ["sh", "-c", "export DATABASE_URL=\"${DATABASE_URL:-postgresql://sipcord:${DB_PASSWORD}@${DB_HOST:-db:5432}/sipcord}\" && npx -w @app/server prisma db push --skip-generate && npm start -w @app/server"]
