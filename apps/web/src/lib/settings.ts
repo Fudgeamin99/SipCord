@@ -123,3 +123,23 @@ export function wipeAssigned(serverId: string) {
   delete all[serverId];
   localStorage.setItem(ASSIGNED_KEY, JSON.stringify(all));
 }
+
+/** Groups and channels this person muted: no unread marks for them. Kept on this device only. */
+export interface MutedPrefs {
+  groups: string[];
+  channels: string[];
+}
+const MUTED_KEY = 'sipcord.muted';
+
+export function loadMuted(): MutedPrefs {
+  try {
+    const v = JSON.parse(localStorage.getItem(MUTED_KEY) ?? '{}');
+    return { groups: Array.isArray(v.groups) ? v.groups : [], channels: Array.isArray(v.channels) ? v.channels : [] };
+  } catch {
+    return { groups: [], channels: [] };
+  }
+}
+
+export function saveMuted(m: MutedPrefs) {
+  localStorage.setItem(MUTED_KEY, JSON.stringify(m));
+}

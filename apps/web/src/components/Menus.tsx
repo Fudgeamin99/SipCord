@@ -3,17 +3,16 @@ import type { ServerSummary } from '@app/shared';
 import { api } from '../lib/api';
 import { Modal } from './Modal';
 
-export type GroupMenuAction = 'invite' | 'settings' | 'leave' | 'delete';
+export interface MenuItem {
+  label: string;
+  onSelect: () => void;
+  danger?: boolean;
+  /** Shows a check box after the label */
+  checked?: boolean;
+}
 
-/** Right-click menu for a group (also opened from the group name at the top of the channel list). */
-export function GroupMenu(props: {
-  server: ServerSummary;
-  isOwner: boolean;
-  x: number;
-  y: number;
-  onAction: (a: GroupMenuAction) => void;
-  onClose: () => void;
-}) {
+/** A right-click style menu. `null` entries draw a divider. */
+export function ContextMenu(props: { title: string; items: (MenuItem | null)[]; x: number; y: number; onClose: () => void }) {
   const ref = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState({ left: props.x, top: props.y });
 
@@ -22,7 +21,8 @@ export function GroupMenu(props: {
     const el = ref.current;
     if (el) {
       const r = el.getBoundingClientRect();
-      setPos({ left: Math.min(props.x, window.innerWidth - r.width - 8), top: Math.min(props.y, window.innerHeight - r.height - 8) });
+      setPos({ left: Math.max(8, Math.min(props.x, window.innerWidth - r.width - 8)), top: Math.max(8, Math.min(props.y, window.innerHeight - r.height - 8)) });
+      el.querySelector<HTMLButtonElement>('.menu-item')?.focus();
     }
     const close = (e: Event) => {
       if (e instanceof KeyboardEvent && e.key !== 'Escape') return;
@@ -41,19 +41,28 @@ export function GroupMenu(props: {
     };
   }, [props.x, props.y]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const item = (a: GroupMenuAction, label: string, danger = false) => (
-    <button role="menuitem" className={`menu-item ${danger ? 'danger' : ''}`} onClick={() => { props.onClose(); props.onAction(a); }}>
-      {label}
-    </button>
-  );
-
   return (
-    <div ref={ref} className="context-menu" role="menu" aria-label={`${props.server.name} options`} style={pos} onContextMenu={(e) => e.preventDefault()}>
-      <div className="menu-title">{props.server.name}</div>
-      {item('invite', 'Invite people')}
-      {props.isOwner && item('settings', 'Group settings')}
-      <div className="menu-sep" />
-      {props.isOwner ? item('delete', 'Delete group', true) : item('leave', 'Leave group', true)}
+    <div ref={ref} className="context-menu" role="menu" aria-label={`${props.title} options`} style={pos} onContextMenu={(e) => e.preventDefault()}>
+      <div className="menu-title">{props.title}</div>
+      {props.items.map((it, i) =>
+        it === null ? (
+          <div key={i} className="menu-sep" />
+        ) : (
+          <button
+            key={i}
+            role={it.checked === undefined ? 'menuitem' : 'menuitemcheckbox'}
+            aria-checked={it.checked}
+            className={`menu-item ${it.danger ? 'danger' : ''}`}
+            onClick={() => {
+              props.onClose();
+              it.onSelect();
+            }}
+          >
+            <span>{it.label}</span>
+            {it.checked !== undefined && <span className={`menu-check ${it.checked ? 'on' : ''}`} aria-hidden="true">{it.checked ? '✓' : ''}</span>}
+          </button>
+        ),
+      )}
     </div>
   );
 }

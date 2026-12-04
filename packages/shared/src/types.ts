@@ -109,6 +109,8 @@ export interface ServerToClientEvents {
   'presence:snapshot': (p: { online: ID[] }) => void;
   'typing': (p: { channelId: ID; user: PublicUser }) => void;
   'channel:created': (c: Channel) => void;
+  'channel:updated': (c: Channel) => void;
+  'channel:deleted': (p: { serverId: ID; channelId: ID }) => void;
   'member:joined': (p: { serverId: ID; user: ServerMember }) => void;
   'member:role': (p: { serverId: ID; userId: ID; role: MemberRole }) => void;
   'member:left': (p: { serverId: ID; userId: ID }) => void;

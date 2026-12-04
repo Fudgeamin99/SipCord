@@ -196,6 +196,31 @@ export function registerRoutes(app: FastifyInstance, rt: Realtime) {
       return { channel };
     });
 
+    // The group owner can rename or delete channels.
+    auth.patch<{ Params: { id: string; channelId: string } }>('/api/servers/:id/channels/:channelId', async (req, reply) => {
+      const body = z.object({ name: z.string().trim().min(1).max(60) }).safeParse(req.body);
+      if (!body.success) return reply.code(400).send({ error: 'Name must be 1 to 60 characters.' });
+      if ((await roleIn(req.userId, req.params.id)) !== 'owner') return reply.code(403).send({ error: 'Only the group owner can change channels.' });
+      const existing = await db.channel.findFirst({ where: { id: req.params.channelId, serverId: req.params.id } });
+      if (!existing) return reply.code(404).send({ error: 'No such channel.' });
+      const name = existing.kind === 'text' ? body.data.name.toLowerCase().replace(/\s+/g, '-') : body.data.name;
+      const channel = toChannel(await db.channel.update({ where: { id: existing.id }, data: { name } }));
+      rt.toServer(req.params.id, 'channel:updated', channel);
+      return { channel };
+    });
+
+    auth.delete<{ Params: { id: string; channelId: string } }>('/api/servers/:id/channels/:channelId', async (req, reply) => {
+      if ((await roleIn(req.userId, req.params.id)) !== 'owner') return reply.code(403).send({ error: 'Only the group owner can delete channels.' });
+      const existing = await db.channel.findFirst({ where: { id: req.params.channelId, serverId: req.params.id } });
+      if (!existing) return reply.code(404).send({ error: 'No such channel.' });
+      if (existing.kind === 'text' && (await db.channel.count({ where: { serverId: req.params.id, kind: 'text' } })) <= 1) {
+        return reply.code(400).send({ error: 'A group needs at least one text channel.' });
+      }
+      await db.channel.delete({ where: { id: existing.id } });
+      rt.toServer(req.params.id, 'channel:deleted', { serverId: req.params.id, channelId: existing.id });
+      return { ok: true };
+    });
+
     // Only the person who created the server can make or remove admins.
     auth.patch<{ Params: { id: string; userId: string } }>('/api/servers/:id/members/:userId', async (req, reply) => {
       const body = z.object({ role: z.enum(['admin', 'member']) }).safeParse(req.body);

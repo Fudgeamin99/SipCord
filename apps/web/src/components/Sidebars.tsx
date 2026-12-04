@@ -13,6 +13,9 @@ export function ChannelSidebar(props: {
   onSelect: (c: Channel) => void;
   onChannelAdded: () => void;
   onMenu: (x: number, y: number) => void;
+  onChannelMenu: (c: Channel, x: number, y: number) => void;
+  unread: Set<string>;
+  mutedChannels: Set<string>;
 }) {
   const { server, data } = props;
   const isOwner = server.ownerId === data.me.id;
@@ -26,6 +29,13 @@ export function ChannelSidebar(props: {
     await api(`/api/servers/${server.id}/channels`, { body: { name, kind } }).catch((e) => alert(e.message));
     props.onChannelAdded();
   }
+
+  const chanClass = (c: Channel) =>
+    `chan ${props.activeChannelId === c.id ? 'active' : ''} ${props.mutedChannels.has(c.id) ? 'muted-chan' : props.unread.has(c.id) ? 'unread' : ''}`;
+  const menuFor = (c: Channel) => (e: React.MouseEvent) => {
+    e.preventDefault();
+    props.onChannelMenu(c, e.clientX, e.clientY);
+  };
 
   const inviteLink = `${location.origin}${location.pathname}#invite/${server.inviteCode}`;
 
@@ -59,7 +69,7 @@ export function ChannelSidebar(props: {
         </button>
         <Section title="Text channels" onAdd={isOwner ? () => addChannel('text') : undefined}>
           {text.map((c) => (
-            <button key={c.id} className={`chan ${props.activeChannelId === c.id ? 'active' : ''}`} onClick={() => props.onSelect(c)}>
+            <button key={c.id} className={chanClass(c)} onClick={() => props.onSelect(c)} onContextMenu={menuFor(c)}>
               <Hash size={16} /> {c.name}
             </button>
           ))}
@@ -67,7 +77,7 @@ export function ChannelSidebar(props: {
         <Section title="Voice channels" onAdd={isOwner ? () => addChannel('voice') : undefined}>
           {voice.map((c) => (
             <div key={c.id}>
-              <button className={`chan ${props.activeChannelId === c.id ? 'active' : ''}`} onClick={() => props.onSelect(c)}>
+              <button className={chanClass(c)} onClick={() => props.onSelect(c)} onContextMenu={menuFor(c)}>
                 <Speaker size={16} /> {c.name}
               </button>
               <ul className="voice-users">

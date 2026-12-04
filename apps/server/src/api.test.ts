@@ -168,6 +168,26 @@ describe('SipCord API', () => {
     sb.close();
   });
 
+  it('lets only the owner rename and delete channels', async () => {
+    const g = (await api('/api/servers', { token: alice.token, body: { name: 'Channels', template: 'team' } })).body.server;
+    await api(`/api/invites/${g.inviteCode}/join`, { token: bob.token, body: {} });
+    const detail = (await api(`/api/servers/${g.id}`, { token: alice.token })).body.server;
+    const text = detail.channels.filter((c: any) => c.kind === 'text');
+    const sb = await socketFor(bob.token);
+    expect((await api(`/api/servers/${g.id}/channels/${text[0].id}`, { method: 'PATCH', token: bob.token, body: { name: 'x' } })).status).toBe(403);
+    const upd = next<any>(sb, 'channel:updated');
+    const r = await api(`/api/servers/${g.id}/channels/${text[0].id}`, { method: 'PATCH', token: alice.token, body: { name: 'News And Stuff' } });
+    expect(r.body.channel.name).toBe('news-and-stuff');
+    expect((await upd).id).toBe(text[0].id);
+    expect((await api(`/api/servers/${g.id}/channels/${text[0].id}`, { method: 'DELETE', token: bob.token })).status).toBe(403);
+    const del = next<any>(sb, 'channel:deleted');
+    expect((await api(`/api/servers/${g.id}/channels/${text[0].id}`, { method: 'DELETE', token: alice.token })).status).toBe(200);
+    expect((await del).channelId).toBe(text[0].id);
+    for (const c of text.slice(1, -1)) await api(`/api/servers/${g.id}/channels/${c.id}`, { method: 'DELETE', token: alice.token });
+    const last = text[text.length - 1];
+    expect((await api(`/api/servers/${g.id}/channels/${last.id}`, { method: 'DELETE', token: alice.token })).status).toBe(400);
+  });
+
   it('lets only the owner delete a group', async () => {
     const g = (await api('/api/servers', { token: alice.token, body: { name: 'Short-lived', template: 'friends' } })).body.server;
     await api(`/api/invites/${g.inviteCode}/join`, { token: bob.token, body: {} });

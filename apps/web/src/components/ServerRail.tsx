@@ -10,6 +10,8 @@ export function ServerRail(props: {
   onDms: () => void;
   onServer: (id: string) => void;
   onServerMenu: (id: string, x: number, y: number) => void;
+  unread: Set<string>;
+  muted: Set<string>;
   onAdd: () => void;
   isOperator?: boolean;
   onControl?: () => void;
@@ -21,7 +23,7 @@ export function ServerRail(props: {
       </button>
       <div className="rail-sep" />
       {props.servers.map((s) => (
-        <button key={s.id} className={`rail-item ${props.active === s.id ? 'active' : ''}`} onClick={() => props.onServer(s.id)} aria-label={s.name} title={s.name}
+        <button key={s.id} className={`rail-item ${props.active === s.id ? 'active' : ''} ${props.unread.has(s.id) ? 'has-unread' : ''} ${props.muted.has(s.id) ? 'muted-group' : ''}`} onClick={() => props.onServer(s.id)} aria-label={s.name} title={s.name}
           onContextMenu={(e) => { e.preventDefault(); props.onServerMenu(s.id, e.clientX, e.clientY); }}>
           {initials(s.name)}
         </button>
