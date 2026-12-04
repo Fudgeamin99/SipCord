@@ -191,3 +191,6 @@ legend { font-weight: 600; margin-bottom: 6px; }
 .role.owner { color: var(--warn); }
 .role.admin { color: var(--accent); }
 .banner.info-row { border-color: #1f5f57; }
+
+.banner.update { border-color: var(--accent); }
+.small-btn { height: 30px !important; padding: 0 12px !important; font-size: 13px; }

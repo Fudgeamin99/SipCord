@@ -2,6 +2,7 @@ import { useState, type FormEvent } from 'react';
 import type { PublicUser } from '@app/shared';
 import { api } from '../lib/api';
 import { Logo } from './icons';
+import { UpdateBanner } from './UpdateBanner';
 
 export function Login({ onSignedIn }: { onSignedIn: (token: string, user: PublicUser) => void }) {
   const [mode, setMode] = useState<'in' | 'up'>('in');
@@ -48,6 +49,7 @@ export function Login({ onSignedIn }: { onSignedIn: (token: string, user: Public
         </label>
         {error && <p className="error" role="alert">{error}</p>}
         <button className="primary" disabled={busy}>{busy ? 'Please wait…' : mode === 'in' ? 'Sign in' : 'Create account'}</button>
+        <UpdateBanner />
         {mode === 'up' && (
           <p className="hint">You can add your own SIP account later in Settings to call phone numbers and extensions.</p>
         )}

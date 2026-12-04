@@ -5,6 +5,7 @@ import { defaultSip, isSecureSipServer, listAssigned, wipeAssigned, loadCallSett
 import type { SipStatus } from '../calling/sip';
 import type { AppData } from './Shell';
 import { Modal } from './Modal';
+import { UpdatePanel } from './UpdatePanel';
 import { sipLabel } from './UserPanel';
 
 const ROUTES: { value: RoutingPreference; title: string; body: string }[] = [
@@ -15,7 +16,7 @@ const ROUTES: { value: RoutingPreference; title: string; body: string }[] = [
 
 export function SettingsModal(props: { data: AppData; sip: SipStatus; assignedSip: Record<string, SipStatus>; onClose: () => void; onMeChange: (u: PublicUser) => void; onSignOut: () => void }) {
   const { me, calls } = props.data;
-  const [tab, setTab] = useState<'calling' | 'profile'>('calling');
+  const [tab, setTab] = useState<'calling' | 'profile' | 'updates'>('calling');
   const [sip, setSip] = useState<SipAccount>(defaultSip);
   useEffect(() => {
     loadSip().then(setSip);
@@ -70,6 +71,7 @@ export function SettingsModal(props: { data: AppData; sip: SipStatus; assignedSi
         <nav className="settings-nav" aria-label="Settings sections">
           <button className={tab === 'calling' ? 'active' : ''} onClick={() => setTab('calling')}>Voice &amp; calling</button>
           <button className={tab === 'profile' ? 'active' : ''} onClick={() => setTab('profile')}>Profile</button>
+          <button className={tab === 'updates' ? 'active' : ''} onClick={() => setTab('updates')}>About &amp; updates</button>
           <button className="danger-text" onClick={props.onSignOut}>Sign out</button>
         </nav>
         <div className="settings-body">
@@ -114,6 +116,8 @@ export function SettingsModal(props: { data: AppData; sip: SipStatus; assignedSi
                 <label className="check"><input type="checkbox" checked={cs.echoCancellation} onChange={(e) => updCs({ echoCancellation: e.target.checked })} /> Echo cancellation</label>
               </section>
             </>
+          ) : tab === 'updates' ? (
+            <UpdatePanel />
           ) : (
             <form onSubmit={saveProfile} className="stack">
               <h3>Profile</h3>

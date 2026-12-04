@@ -17,6 +17,10 @@
 	handle /socket.io/* {
 		reverse_proxy server:4000
 	}
+	# Never cache the page shell or version file, so the update check sees new deployments.
+	@fresh path / /index.html /version.json
+	header @fresh Cache-Control "no-cache"
+
 	handle {
 		root * /srv
 		try_files {path} /index.html
