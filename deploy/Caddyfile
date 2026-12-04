@@ -1,11 +1,17 @@
 # Caddy gets and renews a free TLS certificate for your domain automatically.
 # SIPCORD_API / SIPCORD_VOICE / HTTP_PORT / HTTPS_PORT are optional; the NAS compose file sets them.
+# Behind another HTTPS proxy (e.g. Nginx Proxy Manager): set SIPCORD_SITE_PREFIX=http:// so this serves
+# plain HTTP on HTTP_PORT and the other proxy handles certificates, and set SIPCORD_TRUSTED_PROXIES
+# to that proxy's address (or private_ranges) so real client addresses are passed on.
 {
 	http_port {$HTTP_PORT:80}
 	https_port {$HTTPS_PORT:443}
+	servers {
+		trusted_proxies static {$SIPCORD_TRUSTED_PROXIES:127.0.0.1/32}
+	}
 }
 
-{$SIPCORD_DOMAIN} {
+{$SIPCORD_SITE_PREFIX}{$SIPCORD_DOMAIN} {
 	encode gzip
 
 	header {
@@ -35,6 +41,6 @@
 }
 
 # Voice server signaling (WebRTC). Media flows directly on UDP 50000-50200 / TCP 7881.
-voice.{$SIPCORD_DOMAIN} {
+{$SIPCORD_SITE_PREFIX}voice.{$SIPCORD_DOMAIN} {
 	reverse_proxy {$SIPCORD_VOICE:host.docker.internal:7880}
 }

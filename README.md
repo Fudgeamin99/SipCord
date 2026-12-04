@@ -197,6 +197,16 @@ NAS Docker screens usually let you paste one compose file, with no `.env` file a
 
 If the NAS already uses ports 80/443 for its own web page, change `HTTP_PORT` to `"8080"` and `HTTPS_PORT` to `"8443"` under `web`, and forward router ports 80 → 8080 and 443 → 8443. The images are built for x86-64 NAS models (Intel/AMD).
 
+### Behind Nginx Proxy Manager
+
+If Nginx Proxy Manager (or another HTTPS proxy) already uses ports 80/443, let it handle certificates:
+
+1. Under `web`, set `HTTP_PORT: "20080"` and uncomment `SIPCORD_SITE_PREFIX: "http://"` and `SIPCORD_TRUSTED_PROXIES: private_ranges`.
+2. In Nginx Proxy Manager, add two proxy hosts, both to `http://<NAS IP>:20080` with **Websockets Support** on and a Let's Encrypt certificate (Force SSL on):
+   - `chat.example.com`
+   - `voice.chat.example.com`
+3. Keep the router forwarding 80/443 to Nginx Proxy Manager as before. The other ports (3478, 5060, 7881 and the UDP ranges) still go straight to the NAS.
+
 ## Server control panel
 
 The people whose emails are in `OPERATOR_EMAILS` get a control panel inside the normal app. It's not a separate app. It shows:
