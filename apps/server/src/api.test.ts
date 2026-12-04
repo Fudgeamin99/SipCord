@@ -146,6 +146,37 @@ describe('SipCord API', () => {
     await api(`/api/servers/${server.id}/members/${bob.user.id}`, { method: 'PATCH', token: alice.token, body: { role: 'member' } });
   });
 
+  it('lets the owner rename a group and reset its invite, and members leave', async () => {
+    const g = (await api('/api/servers', { token: alice.token, body: { name: 'Book Club', template: 'friends' } })).body.server;
+    await api(`/api/invites/${g.inviteCode}/join`, { token: bob.token, body: {} });
+    const sb = await socketFor(bob.token);
+    expect((await api(`/api/servers/${g.id}`, { method: 'PATCH', token: bob.token, body: { name: 'Mine now' } })).status).toBe(403);
+    const updated = next<any>(sb, 'server:updated');
+    expect((await api(`/api/servers/${g.id}`, { method: 'PATCH', token: alice.token, body: { name: 'Reading Club' } })).status).toBe(200);
+    expect((await updated).name).toBe('Reading Club');
+    expect((await api(`/api/servers/${g.id}/invite`, { token: bob.token, body: {} })).status).toBe(403);
+    const reset = await api(`/api/servers/${g.id}/invite`, { token: alice.token, body: {} });
+    expect(reset.body.server.inviteCode).not.toBe(g.inviteCode);
+    expect((await api(`/api/invites/${g.inviteCode}`, { token: bob.token })).status).toBe(404);
+    expect((await api(`/api/servers/${g.id}/leave`, { token: alice.token, body: {} })).status).toBe(400);
+    const sa = await socketFor(alice.token);
+    const left = next<any>(sa, 'member:left');
+    expect((await api(`/api/servers/${g.id}/leave`, { token: bob.token, body: {} })).status).toBe(200);
+    expect((await left).userId).toBe(bob.user.id);
+    expect((await api(`/api/servers/${g.id}`, { token: bob.token })).status).not.toBe(200);
+    sa.close();
+    sb.close();
+  });
+
+  it('lets only the owner delete a group', async () => {
+    const g = (await api('/api/servers', { token: alice.token, body: { name: 'Short-lived', template: 'friends' } })).body.server;
+    await api(`/api/invites/${g.inviteCode}/join`, { token: bob.token, body: {} });
+    expect((await api(`/api/servers/${g.id}`, { method: 'DELETE', token: bob.token })).status).toBe(403);
+    expect((await api(`/api/servers/${g.id}`, { method: 'DELETE', token: alice.token })).status).toBe(200);
+    expect((await api(`/api/servers/${g.id}`, { token: alice.token })).status).not.toBe(200);
+    expect((await api(`/api/servers/${g.id}`, { method: 'DELETE', token: alice.token })).status).toBe(404);
+  });
+
   it('hands over a SIP login peer-to-peer: the server only relays signaling', async () => {
     const [sa, sb] = [await socketFor(alice.token), await socketFor(bob.token)];
     // Bob is not an admin

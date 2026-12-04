@@ -3,7 +3,7 @@ import type { Channel, PublicUser, ServerDetail } from '@app/shared';
 import { api } from '../lib/api';
 import type { AppData } from './Shell';
 import { Avatar } from './Avatar';
-import { Hash, Plus, Speaker } from './icons';
+import { Chevron, Hash, Plus, Speaker } from './icons';
 
 export function ChannelSidebar(props: {
   data: AppData;
@@ -12,6 +12,7 @@ export function ChannelSidebar(props: {
   voiceRooms: Record<string, PublicUser[]>;
   onSelect: (c: Channel) => void;
   onChannelAdded: () => void;
+  onMenu: (x: number, y: number) => void;
 }) {
   const { server, data } = props;
   const isOwner = server.ownerId === data.me.id;
@@ -31,7 +32,18 @@ export function ChannelSidebar(props: {
   return (
     <div className="sidebar-body">
       <header className="sidebar-head">
-        <h2>{server.name}</h2>
+        <button
+          className="group-name"
+          aria-haspopup="menu"
+          title="Group options"
+          onClick={(e) => {
+            const r = e.currentTarget.getBoundingClientRect();
+            props.onMenu(r.left + 8, r.bottom + 4);
+          }}
+        >
+          <h2>{server.name}</h2>
+          <Chevron size={16} />
+        </button>
       </header>
       <div className="sidebar-scroll">
         <button

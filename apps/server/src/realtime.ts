@@ -103,6 +103,11 @@ export class Realtime {
     this.io.to(serverRoom(serverId)).emit(event, ...args);
   }
 
+  /** After someone leaves a group, their open sockets stop getting its events. */
+  leaveServerRoom(userId: string, serverId: string) {
+    this.io.in(userRoom(userId)).socketsLeave(serverRoom(serverId));
+  }
+
   /** Called after a user creates or joins a server, so their open sockets get its events. */
   joinServerRoom(userId: string, serverId: string) {
     this.io.in(userRoom(userId)).socketsJoin(serverRoom(serverId));

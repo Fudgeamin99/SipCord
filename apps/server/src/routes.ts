@@ -214,6 +214,52 @@ export function registerRoutes(app: FastifyInstance, rt: Realtime) {
       return { ok: true };
     });
 
+    // The group owner can rename it.
+    auth.patch<{ Params: { id: string } }>('/api/servers/:id', async (req, reply) => {
+      const body = z.object({ name: z.string().trim().min(1).max(60) }).safeParse(req.body);
+      if (!body.success) return reply.code(400).send({ error: 'Name must be 1 to 60 characters.' });
+      const role = await roleIn(req.userId, req.params.id);
+      if (!role) return reply.code(404).send({ error: 'No such group.' });
+      if (role !== 'owner') return reply.code(403).send({ error: 'Only the group owner can change its settings.' });
+      const server = await db.server.update({ where: { id: req.params.id }, data: { name: body.data.name } });
+      rt.toServer(server.id, 'server:updated', serverSummary(server));
+      return { server: serverSummary(server) };
+    });
+
+    // The group owner can replace the invite code, so old invites stop working.
+    auth.post<{ Params: { id: string } }>('/api/servers/:id/invite', async (req, reply) => {
+      const role = await roleIn(req.userId, req.params.id);
+      if (!role) return reply.code(404).send({ error: 'No such group.' });
+      if (role !== 'owner') return reply.code(403).send({ error: 'Only the group owner can reset the invite code.' });
+      const server = await db.server.update({ where: { id: req.params.id }, data: { inviteCode: newInviteCode() } });
+      rt.toServer(server.id, 'server:updated', serverSummary(server));
+      return { server: serverSummary(server) };
+    });
+
+    // Anyone but the owner can leave a group. (The owner deletes it instead.)
+    auth.post<{ Params: { id: string } }>('/api/servers/:id/leave', async (req, reply) => {
+      const role = await roleIn(req.userId, req.params.id);
+      if (!role) return reply.code(404).send({ error: 'You are not in this group.' });
+      if (role === 'owner') return reply.code(400).send({ error: 'The owner cannot leave. Delete the group instead.' });
+      const id = req.params.id;
+      await db.member.delete({ where: { userId_serverId: { userId: req.userId, serverId: id } } });
+      rt.leaveServerRoom(req.userId, id);
+      rt.toServer(id, 'member:left', { serverId: id, userId: req.userId });
+      return { ok: true };
+    });
+
+    // The person who created a group can delete it, for everyone.
+    auth.delete<{ Params: { id: string } }>('/api/servers/:id', async (req, reply) => {
+      const role = await roleIn(req.userId, req.params.id);
+      if (!role) return reply.code(404).send({ error: 'No such group.' });
+      if (role !== 'owner') return reply.code(403).send({ error: 'Only the group owner can delete it.' });
+      const id = req.params.id;
+      await db.$transaction([db.pendingSipWipe.deleteMany({ where: { serverId: id } }), db.server.delete({ where: { id } })]);
+      rt.disconnectServer(id);
+      req.log.info({ owner: req.userId, group: id }, 'owner deleted group');
+      return { ok: true };
+    });
+
     // ---- Invites -------------------------------------------------------------
     auth.get<{ Params: { code: string } }>('/api/invites/:code', { config: { rateLimit: { max: 30, timeWindow: '10 minutes' } } }, async (req, reply) => {
       const server = await db.server.findUnique({

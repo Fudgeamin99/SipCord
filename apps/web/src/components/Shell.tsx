@@ -16,6 +16,8 @@ import { AddServerModal } from './AddServerModal';
 import { SettingsModal } from './SettingsModal';
 import { CallOverlay, DialerModal } from './CallOverlay';
 import { UpdateBanner } from './UpdateBanner';
+import { GroupMenu, GroupSettingsModal, type GroupMenuAction } from './GroupMenu';
+import { wipeAssigned } from '../lib/settings';
 
 export type View =
   | { kind: 'server'; serverId: string; channelId: string | null }
@@ -43,6 +45,8 @@ export function Shell({ me, isOperator, onMeChange, onSignOut }: { me: PublicUse
   const [typing, setTyping] = useState<Record<string, { name: string; until: number }>>({});
   const [modal, setModal] = useState<null | 'add-server' | 'settings' | 'dialer'>(null);
   const [connected, setConnected] = useState(false);
+  const [groupMenu, setGroupMenu] = useState<{ serverId: string; x: number; y: number } | null>(null);
+  const [groupSettings, setGroupSettings] = useState<string | null>(null);
   const viewRef = useRef(view);
   viewRef.current = view;
 
@@ -151,6 +155,13 @@ export function Shell({ me, isOperator, onMeChange, onSignOut }: { me: PublicUse
     on('member:role', ({ serverId, userId, role }: { serverId: string; userId: string; role: ServerMember['role'] }) =>
       setDetails((d) => (d[serverId] ? { ...d, [serverId]: { ...d[serverId], members: d[serverId].members.map((m) => (m.id === userId ? { ...m, role } : m)) } } : d)),
     );
+    on('member:left', ({ serverId, userId }: { serverId: string; userId: string }) =>
+      setDetails((d) => (d[serverId] ? { ...d, [serverId]: { ...d[serverId], members: d[serverId].members.filter((m) => m.id !== userId) } } : d)),
+    );
+    on('server:updated', (s: ServerSummary) => {
+      setServers((all) => all.map((x) => (x.id === s.id ? s : x)));
+      setDetails((d) => (d[s.id] ? { ...d, [s.id]: { ...d[s.id], ...s } } : d));
+    });
     on('member:joined', ({ serverId, user }: { serverId: string; user: ServerMember }) =>
       setDetails((d) => (d[serverId] && !d[serverId].members.some((m) => m.id === user.id) ? { ...d, [serverId]: { ...d[serverId], members: [...d[serverId].members, user] } } : d)),
     );
@@ -186,6 +197,39 @@ export function Shell({ me, isOperator, onMeChange, onSignOut }: { me: PublicUse
   const dmPeer = channel?.kind === 'dm' ? channel.participants?.find((p) => p.id !== me.id) : undefined;
   const data: AppData = { me, online, socket, calls };
 
+  async function groupAction(serverId: string, action: GroupMenuAction) {
+    const g = servers.find((x) => x.id === serverId);
+    if (!g) return;
+    if (action === 'invite') {
+      const link = `${location.origin}${location.pathname}#invite/${g.inviteCode}`;
+      await navigator.clipboard?.writeText(link).catch(() => {});
+      calls.notify(`Invite link for ${g.name} copied. Invite code: ${g.inviteCode}`);
+    } else if (action === 'settings') {
+      setGroupSettings(serverId);
+    } else if (action === 'leave') {
+      if (!window.confirm(`Leave "${g.name}"? You can rejoin later with an invite.`)) return;
+      try {
+        await api(`/api/servers/${serverId}/leave`, { body: {} });
+      } catch (e) {
+        return alert((e as Error).message);
+      }
+      const inGroupVoice = details[serverId]?.channels.some((c) => c.id === callState.voice?.channelId);
+      if (inGroupVoice) calls.leaveVoice();
+      // A SIP login an admin of this group gave you is deleted from this device too.
+      wipeAssigned(serverId);
+      setServers((all) => all.filter((x) => x.id !== serverId));
+      setDetails((d) => {
+        const { [serverId]: _gone, ...rest } = d;
+        return rest;
+      });
+      if (viewRef.current.kind === 'server' && viewRef.current.serverId === serverId) setView({ kind: 'dms', channelId: dms[0]?.id ?? null });
+    } else if (action === 'delete') {
+      if (!window.confirm(`Delete "${g.name}" for everyone? All its channels and messages are deleted. This can't be undone.`)) return;
+      // Everyone in the group, you included, is reconnected and the group disappears from their list.
+      await api(`/api/servers/${serverId}`, { method: 'DELETE' }).catch((e) => alert((e as Error).message));
+    }
+  }
+
   return (
     <div className="shell">
       <ServerRail
@@ -195,6 +239,7 @@ export function Shell({ me, isOperator, onMeChange, onSignOut }: { me: PublicUse
         onControl={() => setView({ kind: 'control', channelId: null })}
         onDms={() => setView({ kind: 'dms', channelId: dms[0]?.id ?? null })}
         onServer={openServer}
+        onServerMenu={(serverId, x, y) => setGroupMenu({ serverId, x, y })}
         onAdd={() => setModal('add-server')}
       />
       {view.kind === 'control' ? (
@@ -216,6 +261,7 @@ export function Shell({ me, isOperator, onMeChange, onSignOut }: { me: PublicUse
               if (c.kind === 'voice') void calls.joinVoice(c.id, c.serverId);
             }}
             onChannelAdded={() => loadServer(server.id)}
+            onMenu={(x, y) => setGroupMenu({ serverId: server.id, x, y })}
           />
         ) : (
           <DmSidebar data={data} dms={dms} activeId={view.kind === 'dms' ? view.channelId : null} onSelect={(id) => setView({ kind: 'dms', channelId: id })} />
@@ -261,6 +307,19 @@ export function Shell({ me, isOperator, onMeChange, onSignOut }: { me: PublicUse
       </>
       )}
 
+      {groupMenu && servers.some((x) => x.id === groupMenu.serverId) && (
+        <GroupMenu
+          server={servers.find((x) => x.id === groupMenu.serverId)!}
+          isOwner={servers.find((x) => x.id === groupMenu.serverId)!.ownerId === me.id}
+          x={groupMenu.x}
+          y={groupMenu.y}
+          onClose={() => setGroupMenu(null)}
+          onAction={(a) => void groupAction(groupMenu.serverId, a)}
+        />
+      )}
+      {groupSettings && servers.some((x) => x.id === groupSettings) && (
+        <GroupSettingsModal server={servers.find((x) => x.id === groupSettings)!} onClose={() => setGroupSettings(null)} />
+      )}
       {modal === 'add-server' && (
         <AddServerModal
           onClose={() => setModal(null)}

@@ -111,6 +111,8 @@ export interface ServerToClientEvents {
   'channel:created': (c: Channel) => void;
   'member:joined': (p: { serverId: ID; user: ServerMember }) => void;
   'member:role': (p: { serverId: ID; userId: ID; role: MemberRole }) => void;
+  'member:left': (p: { serverId: ID; userId: ID }) => void;
+  'server:updated': (s: ServerSummary) => void;
   'prov:request': (r: ProvisionRequest) => void;
   'prov:signal': (s: ProvisionSignal) => void;
   'prov:cancelled': (p: { provisionId: string }) => void;
