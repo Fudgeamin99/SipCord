@@ -29,10 +29,6 @@ services:
   setup:
     image: alpine:3.20
     restart: unless-stopped
-    healthcheck:
-      test: ["CMD", "test", "-f", "/cfg/ready"]
-      interval: 2s
-      retries: 30
     environment:
       DOMAIN: *domain
       TURN_SECRET: *turn_secret
@@ -43,7 +39,6 @@ services:
       - -c
       - |
         set -e
-        rm -f /cfg/ready
         cat > /cfg/livekit.yaml <<EOF
         port: 7880
         bind_addresses: ["0.0.0.0"]
@@ -97,7 +92,6 @@ services:
         total-quota=1200
         EOF
         chmod 644 /cfg/*
-        touch /cfg/ready
         echo "SipCord settings written."
         exec sleep 2147483647
 
@@ -142,8 +136,7 @@ services:
     image: coturn/coturn:4.6
     restart: unless-stopped
     network_mode: host
-    depends_on:
-      setup: { condition: service_healthy }
+    depends_on: [setup]
     command: ["-c", "/cfg/turnserver.conf"]
     volumes: [config:/cfg:ro]
 
@@ -157,9 +150,7 @@ services:
     image: livekit/livekit-server:v1.9
     restart: unless-stopped
     network_mode: host
-    depends_on:
-      redis: { condition: service_started }
-      setup: { condition: service_healthy }
+    depends_on: [redis, setup]
     command: ["--config", "/cfg/livekit.yaml"]
     volumes: [config:/cfg:ro]
 
@@ -167,9 +158,7 @@ services:
     image: livekit/sip:latest
     restart: unless-stopped
     network_mode: host
-    depends_on:
-      livekit: { condition: service_started }
-      setup: { condition: service_healthy }
+    depends_on: [livekit, setup]
     # The SIP gateway reads /sip/config.yaml.
     volumes: [config:/sip:ro]
 
