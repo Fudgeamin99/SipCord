@@ -25,6 +25,9 @@ export interface CallSettings {
   forceRelay: boolean;
   noiseSuppression: boolean;
   echoCancellation: boolean;
+  /** Chosen microphone and speaker (empty: the system default) */
+  inputDeviceId?: string;
+  outputDeviceId?: string;
 }
 
 const SIP_KEY = 'sipcord.sipAccount';
@@ -123,3 +126,38 @@ export function wipeAssigned(serverId: string) {
   delete all[serverId];
   localStorage.setItem(ASSIGNED_KEY, JSON.stringify(all));
 }
+
+/**
+ * Per-device chat preferences: muted groups/channels (until a time, or -1 for "until I turn it back on"),
+ * desktop notifications per group, and groups whose muted channels are hidden.
+ */
+export interface ChatPrefs {
+  mutedUntil: Record<string, number>;
+  notify: Record<string, 'all' | 'nothing'>;
+  hideMuted: string[];
+}
+const PREFS_KEY = 'sipcord.chatPrefs';
+const OLD_MUTED_KEY = 'sipcord.muted';
+
+export function loadChatPrefs(): ChatPrefs {
+  const empty: ChatPrefs = { mutedUntil: {}, notify: {}, hideMuted: [] };
+  try {
+    const v = JSON.parse(localStorage.getItem(PREFS_KEY) ?? 'null');
+    if (v) return { mutedUntil: v.mutedUntil ?? {}, notify: v.notify ?? {}, hideMuted: Array.isArray(v.hideMuted) ? v.hideMuted : [] };
+    // Earlier versions stored plain lists of muted ids.
+    const old = JSON.parse(localStorage.getItem(OLD_MUTED_KEY) ?? '{}');
+    for (const id of [...(old.groups ?? []), ...(old.channels ?? [])]) empty.mutedUntil[id] = -1;
+  } catch {
+    /* start fresh */
+  }
+  return empty;
+}
+
+export function saveChatPrefs(p: ChatPrefs) {
+  localStorage.setItem(PREFS_KEY, JSON.stringify(p));
+}
+
+export const isMutedNow = (p: ChatPrefs, id: string) => {
+  const until = p.mutedUntil[id];
+  return until === -1 || (until !== undefined && until > Date.now());
+};

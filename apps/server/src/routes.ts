@@ -50,7 +50,7 @@ async function serverDetail(serverId: string): Promise<ServerDetail | null> {
   return {
     ...serverSummary(s),
     channels: s.channels.map((c) => toChannel(c)),
-    members: s.members.map((m) => ({ ...toPublicUser(m.user), role: m.role as ServerMember['role'] })),
+    members: s.members.map((m) => ({ ...toPublicUser(m.user), role: m.role as ServerMember['role'], nickname: m.nickname })),
   };
 }
 
@@ -196,6 +196,31 @@ export function registerRoutes(app: FastifyInstance, rt: Realtime) {
       return { channel };
     });
 
+    // The group owner can rename or delete channels.
+    auth.patch<{ Params: { id: string; channelId: string } }>('/api/servers/:id/channels/:channelId', async (req, reply) => {
+      const body = z.object({ name: z.string().trim().min(1).max(60) }).safeParse(req.body);
+      if (!body.success) return reply.code(400).send({ error: 'Name must be 1 to 60 characters.' });
+      if ((await roleIn(req.userId, req.params.id)) !== 'owner') return reply.code(403).send({ error: 'Only the group owner can change channels.' });
+      const existing = await db.channel.findFirst({ where: { id: req.params.channelId, serverId: req.params.id } });
+      if (!existing) return reply.code(404).send({ error: 'No such channel.' });
+      const name = existing.kind === 'text' ? body.data.name.toLowerCase().replace(/\s+/g, '-') : body.data.name;
+      const channel = toChannel(await db.channel.update({ where: { id: existing.id }, data: { name } }));
+      rt.toServer(req.params.id, 'channel:updated', channel);
+      return { channel };
+    });
+
+    auth.delete<{ Params: { id: string; channelId: string } }>('/api/servers/:id/channels/:channelId', async (req, reply) => {
+      if ((await roleIn(req.userId, req.params.id)) !== 'owner') return reply.code(403).send({ error: 'Only the group owner can delete channels.' });
+      const existing = await db.channel.findFirst({ where: { id: req.params.channelId, serverId: req.params.id } });
+      if (!existing) return reply.code(404).send({ error: 'No such channel.' });
+      if (existing.kind === 'text' && (await db.channel.count({ where: { serverId: req.params.id, kind: 'text' } })) <= 1) {
+        return reply.code(400).send({ error: 'A group needs at least one text channel.' });
+      }
+      await db.channel.delete({ where: { id: existing.id } });
+      rt.toServer(req.params.id, 'channel:deleted', { serverId: req.params.id, channelId: existing.id });
+      return { ok: true };
+    });
+
     // Only the person who created the server can make or remove admins.
     auth.patch<{ Params: { id: string; userId: string } }>('/api/servers/:id/members/:userId', async (req, reply) => {
       const body = z.object({ role: z.enum(['admin', 'member']) }).safeParse(req.body);
@@ -211,6 +236,63 @@ export function registerRoutes(app: FastifyInstance, rt: Realtime) {
         data: { role: body.data.role },
       });
       rt.toServer(req.params.id, 'member:role', { serverId: req.params.id, userId: req.params.userId, role: body.data.role });
+      return { ok: true };
+    });
+
+    // The group owner can rename it.
+    auth.patch<{ Params: { id: string } }>('/api/servers/:id', async (req, reply) => {
+      const body = z.object({ name: z.string().trim().min(1).max(60) }).safeParse(req.body);
+      if (!body.success) return reply.code(400).send({ error: 'Name must be 1 to 60 characters.' });
+      const role = await roleIn(req.userId, req.params.id);
+      if (!role) return reply.code(404).send({ error: 'No such group.' });
+      if (role !== 'owner') return reply.code(403).send({ error: 'Only the group owner can change its settings.' });
+      const server = await db.server.update({ where: { id: req.params.id }, data: { name: body.data.name } });
+      rt.toServer(server.id, 'server:updated', serverSummary(server));
+      return { server: serverSummary(server) };
+    });
+
+    // The group owner can replace the invite code, so old invites stop working.
+    auth.post<{ Params: { id: string } }>('/api/servers/:id/invite', async (req, reply) => {
+      const role = await roleIn(req.userId, req.params.id);
+      if (!role) return reply.code(404).send({ error: 'No such group.' });
+      if (role !== 'owner') return reply.code(403).send({ error: 'Only the group owner can reset the invite code.' });
+      const server = await db.server.update({ where: { id: req.params.id }, data: { inviteCode: newInviteCode() } });
+      rt.toServer(server.id, 'server:updated', serverSummary(server));
+      return { server: serverSummary(server) };
+    });
+
+    // Anyone in a group can set the name they're shown with there (empty clears it).
+    auth.patch<{ Params: { id: string } }>('/api/servers/:id/me', async (req, reply) => {
+      const body = z.object({ nickname: z.string().trim().max(32) }).safeParse(req.body);
+      if (!body.success) return reply.code(400).send({ error: 'Nickname can be up to 32 characters.' });
+      if (!(await roleIn(req.userId, req.params.id))) return reply.code(404).send({ error: 'You are not in this group.' });
+      const nickname = body.data.nickname || null;
+      await db.member.update({ where: { userId_serverId: { userId: req.userId, serverId: req.params.id } }, data: { nickname } });
+      rt.toServer(req.params.id, 'member:nickname', { serverId: req.params.id, userId: req.userId, nickname });
+      return { nickname };
+    });
+
+    // Anyone but the owner can leave a group. (The owner deletes it instead.)
+    auth.post<{ Params: { id: string } }>('/api/servers/:id/leave', async (req, reply) => {
+      const role = await roleIn(req.userId, req.params.id);
+      if (!role) return reply.code(404).send({ error: 'You are not in this group.' });
+      if (role === 'owner') return reply.code(400).send({ error: 'The owner cannot leave. Delete the group instead.' });
+      const id = req.params.id;
+      await db.member.delete({ where: { userId_serverId: { userId: req.userId, serverId: id } } });
+      rt.leaveServerRoom(req.userId, id);
+      rt.toServer(id, 'member:left', { serverId: id, userId: req.userId });
+      return { ok: true };
+    });
+
+    // The person who created a group can delete it, for everyone.
+    auth.delete<{ Params: { id: string } }>('/api/servers/:id', async (req, reply) => {
+      const role = await roleIn(req.userId, req.params.id);
+      if (!role) return reply.code(404).send({ error: 'No such group.' });
+      if (role !== 'owner') return reply.code(403).send({ error: 'Only the group owner can delete it.' });
+      const id = req.params.id;
+      await db.$transaction([db.pendingSipWipe.deleteMany({ where: { serverId: id } }), db.server.delete({ where: { id } })]);
+      rt.disconnectServer(id);
+      req.log.info({ owner: req.userId, group: id }, 'owner deleted group');
       return { ok: true };
     });
 

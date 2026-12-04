@@ -23,7 +23,7 @@ export function MemberList(props: { data: AppData; server: ServerDetail; onMessa
     <li key={u.id} className={isOn(u) ? '' : 'offline'}>
       <Avatar user={u} size={32} online={isOn(u)} />
       <span className="name">
-        <span>{u.displayName} {ROLE_LABEL[u.role] && <span className={`role ${u.role}`}>{ROLE_LABEL[u.role]}</span>}</span>
+        <span title={u.nickname ? u.displayName : undefined}>{u.nickname || u.displayName} {ROLE_LABEL[u.role] && <span className={`role ${u.role}`}>{ROLE_LABEL[u.role]}</span>}</span>
         {inVoice.has(u.id) && <small>in voice</small>}
       </span>
       {u.id !== me.id && (

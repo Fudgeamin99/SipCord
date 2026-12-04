@@ -3,8 +3,8 @@ import { Room, RoomEvent, Track, DisconnectReason } from 'livekit-client';
 import { chooseRoute, type PublicUser, type SignalPayload, type VoiceMember } from '@app/shared';
 import { api } from '../lib/api';
 import type { AppSocket } from '../lib/socket';
-import { loadAssigned, loadCallSettings, loadSip, type SipAccount } from '../lib/settings';
-import { getMicrophone, setMuted, stopStream } from './media';
+import { loadAssigned, loadCallSettings, loadSip, saveCallSettings, type SipAccount } from '../lib/settings';
+import { getMicrophone, refreshOutputs, registerOutput, setDeafened, setMuted, stopStream } from './media';
 import { PeerLink } from './peer';
 import { SipClient, type SipStatus } from './sip';
 
@@ -48,6 +48,10 @@ export interface CallSnapshot {
   assignedSip: Record<string, SipStatus>;
   /** Short notices, e.g. "Game Squad's admins sent you a SIP login" */
   notice: string | null;
+  /** My microphone is off (carries across voice channels) */
+  selfMuted: boolean;
+  /** I hear nothing (and my microphone is off) */
+  deafened: boolean;
 }
 
 const uid = () => crypto.randomUUID();
@@ -57,7 +61,7 @@ const uid = () => crypto.randomUUID();
  * direct in-app calls, and voice channels (peer-to-peer mesh).
  */
 export class CallController {
-  private snap: CallSnapshot = { sip: { state: 'off' }, call: null, incoming: null, voice: null, voiceRooms: {}, error: null, assignedSip: {}, notice: null };
+  private snap: CallSnapshot = { sip: { state: 'off' }, call: null, incoming: null, voice: null, voiceRooms: {}, error: null, assignedSip: {}, notice: null, selfMuted: false, deafened: false };
   private listeners = new Set<() => void>();
   private sipClient?: SipClient;
   /** Admin-assigned SIP logins, one per server */
@@ -373,7 +377,7 @@ export class CallController {
     this.leaveVoice();
     const epoch = ++this.voiceEpoch;
     const pref = loadCallSettings().routing;
-    this.set({ voice: { channelId, users: this.snap.voiceRooms[channelId] ?? [], muted: false, via: 'connecting', connected: {} } });
+    this.set({ voice: { channelId, users: this.snap.voiceRooms[channelId] ?? [], muted: this.snap.selfMuted, via: 'connecting', connected: {} } });
 
     let note: string | undefined;
     if (this.bridge.bridge) {
@@ -428,6 +432,7 @@ export class CallController {
         if (this.voiceOwnsSip) client.hangup();
         return false;
       }
+      if (this.snap.selfMuted) client.setMuted(true);
       this.set({ voice: { ...this.snap.voice!, via: 'sip', note: 'Connected through your SBC/PBX.' } });
       return true;
     } catch {
@@ -448,9 +453,14 @@ export class CallController {
       const { url, token } = await api<{ url: string; token: string }>(`/api/voice/${channelId}/join`, { body: { mode: 'app' } });
       if (epoch !== this.voiceEpoch) return false;
       const cs = loadCallSettings();
-      room = new Room({ audioCaptureDefaults: { noiseSuppression: cs.noiseSuppression, echoCancellation: cs.echoCancellation } });
+      room = new Room({ audioCaptureDefaults: { noiseSuppression: cs.noiseSuppression, echoCancellation: cs.echoCancellation, ...(cs.inputDeviceId ? { deviceId: cs.inputDeviceId } : {}) } });
       room.on(RoomEvent.TrackSubscribed, (track) => {
-        if (track.kind === Track.Kind.Audio) document.body.appendChild(track.attach()).setAttribute('data-sipcord-audio', '');
+        if (track.kind === Track.Kind.Audio) {
+          const el = track.attach();
+          el.setAttribute('data-sipcord-audio', '');
+          document.body.appendChild(el);
+          registerOutput(el);
+        }
       });
       room.on(RoomEvent.TrackUnsubscribed, (track) => track.detach().forEach((el) => el.remove()));
       room.on(RoomEvent.Disconnected, (reason) => {
@@ -466,7 +476,7 @@ export class CallController {
         await room.disconnect();
         return false;
       }
-      await room.localParticipant.setMicrophoneEnabled(true);
+      await room.localParticipant.setMicrophoneEnabled(!this.snap.selfMuted);
       this.lkRoom = room;
       this.set({ voice: { ...this.snap.voice!, via: 'app', note: note ?? 'Connected to the voice server through the app.' } });
       return true;
@@ -484,6 +494,7 @@ export class CallController {
       return this.set({ error: (e as Error).message });
     }
     if (epoch !== this.voiceEpoch) return stopStream(this.voiceMic);
+    setMuted(this.voiceMic, this.snap.selfMuted);
     this.set({ voice: { ...this.snap.voice!, via: 'p2p', note: note ?? 'Connected peer-to-peer with other app users.' } });
     const ack = await this.socket.emitWithAck('voice:join', channelId);
     if (!ack.ok) {
@@ -511,14 +522,39 @@ export class CallController {
     this.set({ voice: null });
   }
 
+  /** Mic on/off. Works with or without a voice channel; the choice carries into the next one. */
   toggleVoiceMute() {
+    if (this.snap.deafened) return this.toggleDeafen(); // undeafening also unmutes, like other chat apps
+    this.applySelfMute(!this.snap.selfMuted);
+  }
+
+  /** Hear nothing and turn the mic off; undeafen restores the mic as it was. */
+  toggleDeafen() {
+    const on = !this.snap.deafened;
+    setDeafened(on);
+    if (on) this.mutedBeforeDeafen = this.snap.selfMuted;
+    this.set({ deafened: on });
+    this.applySelfMute(on ? true : this.mutedBeforeDeafen);
+  }
+
+  private mutedBeforeDeafen = false;
+
+  private applySelfMute(muted: boolean) {
     const v = this.snap.voice;
-    if (!v) return;
-    const muted = !v.muted;
-    if (v.via === 'sip') this.voiceSip?.setMuted(muted);
-    else if (v.via === 'app') this.lkRoom?.localParticipant.setMicrophoneEnabled(!muted).catch(() => {});
-    else setMuted(this.voiceMic, muted);
-    this.set({ voice: { ...v, muted } });
+    if (v) {
+      if (v.via === 'sip') this.voiceSip?.setMuted(muted);
+      else if (v.via === 'app') this.lkRoom?.localParticipant.setMicrophoneEnabled(!muted).catch(() => {});
+      else setMuted(this.voiceMic, muted);
+    }
+    this.set({ selfMuted: muted, ...(v ? { voice: { ...v, muted } } : {}) });
+  }
+
+  /** Switch microphone or speaker. Applies now where possible, otherwise from the next call. */
+  async setDevice(kind: 'audioinput' | 'audiooutput', deviceId: string) {
+    const cs = loadCallSettings();
+    saveCallSettings(kind === 'audioinput' ? { ...cs, inputDeviceId: deviceId || undefined } : { ...cs, outputDeviceId: deviceId || undefined });
+    if (kind === 'audiooutput') refreshOutputs();
+    if (this.lkRoom) await this.lkRoom.switchActiveDevice(kind, deviceId || 'default').catch(() => {});
   }
 
   private voiceLink(channelId: string, peerId: string) {

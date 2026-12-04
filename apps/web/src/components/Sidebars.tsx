@@ -3,7 +3,7 @@ import type { Channel, PublicUser, ServerDetail } from '@app/shared';
 import { api } from '../lib/api';
 import type { AppData } from './Shell';
 import { Avatar } from './Avatar';
-import { Hash, Plus, Speaker } from './icons';
+import { Chevron, Hash, Plus, Speaker } from './icons';
 
 export function ChannelSidebar(props: {
   data: AppData;
@@ -12,12 +12,18 @@ export function ChannelSidebar(props: {
   voiceRooms: Record<string, PublicUser[]>;
   onSelect: (c: Channel) => void;
   onChannelAdded: () => void;
+  onMenu: (x: number, y: number) => void;
+  onChannelMenu: (c: Channel, x: number, y: number) => void;
+  unread: Set<string>;
+  mutedChannels: Set<string>;
+  hideMuted: boolean;
 }) {
   const { server, data } = props;
   const isOwner = server.ownerId === data.me.id;
   const [copied, setCopied] = useState(false);
-  const text = server.channels.filter((c) => c.kind === 'text');
-  const voice = server.channels.filter((c) => c.kind === 'voice');
+  const shown = (c: Channel) => !props.hideMuted || !props.mutedChannels.has(c.id) || c.id === props.activeChannelId;
+  const text = server.channels.filter((c) => c.kind === 'text' && shown(c));
+  const voice = server.channels.filter((c) => c.kind === 'voice' && shown(c));
 
   async function addChannel(kind: 'text' | 'voice') {
     const name = window.prompt(kind === 'text' ? 'New text channel name' : 'New voice channel name');
@@ -26,12 +32,30 @@ export function ChannelSidebar(props: {
     props.onChannelAdded();
   }
 
+  const chanClass = (c: Channel) =>
+    `chan ${props.activeChannelId === c.id ? 'active' : ''} ${props.mutedChannels.has(c.id) ? 'muted-chan' : props.unread.has(c.id) ? 'unread' : ''}`;
+  const menuFor = (c: Channel) => (e: React.MouseEvent) => {
+    e.preventDefault();
+    props.onChannelMenu(c, e.clientX, e.clientY);
+  };
+
   const inviteLink = `${location.origin}${location.pathname}#invite/${server.inviteCode}`;
 
   return (
     <div className="sidebar-body">
       <header className="sidebar-head">
-        <h2>{server.name}</h2>
+        <button
+          className="group-name"
+          aria-haspopup="menu"
+          title="Group options"
+          onClick={(e) => {
+            const r = e.currentTarget.getBoundingClientRect();
+            props.onMenu(r.left + 8, r.bottom + 4);
+          }}
+        >
+          <h2>{server.name}</h2>
+          <Chevron size={16} />
+        </button>
       </header>
       <div className="sidebar-scroll">
         <button
@@ -47,7 +71,7 @@ export function ChannelSidebar(props: {
         </button>
         <Section title="Text channels" onAdd={isOwner ? () => addChannel('text') : undefined}>
           {text.map((c) => (
-            <button key={c.id} className={`chan ${props.activeChannelId === c.id ? 'active' : ''}`} onClick={() => props.onSelect(c)}>
+            <button key={c.id} className={chanClass(c)} onClick={() => props.onSelect(c)} onContextMenu={menuFor(c)}>
               <Hash size={16} /> {c.name}
             </button>
           ))}
@@ -55,7 +79,7 @@ export function ChannelSidebar(props: {
         <Section title="Voice channels" onAdd={isOwner ? () => addChannel('voice') : undefined}>
           {voice.map((c) => (
             <div key={c.id}>
-              <button className={`chan ${props.activeChannelId === c.id ? 'active' : ''}`} onClick={() => props.onSelect(c)}>
+              <button className={chanClass(c)} onClick={() => props.onSelect(c)} onContextMenu={menuFor(c)}>
                 <Speaker size={16} /> {c.name}
               </button>
               <ul className="voice-users">
