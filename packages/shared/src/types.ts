@@ -39,9 +39,32 @@ export interface Message {
   channelId: ID;
   author: PublicUser;
   content: string;
-  /** 'text' for normal messages, 'call' for call log entries */
-  kind: 'text' | 'call';
+  /** 'text' for normal messages, 'call' for call log entries, 'join' when someone joins a group */
+  kind: 'text' | 'call' | 'join';
   createdAt: string;
+  editedAt?: string | null;
+  forwarded?: boolean;
+  pinned?: boolean;
+  /** The message this one replies to (null if that message was deleted) */
+  replyTo?: { id: ID; author: PublicUser; content: string } | null;
+  reactions?: Reaction[];
+}
+
+export interface Reaction {
+  emoji: string;
+  userIds: ID[];
+}
+
+/** One GIF from the GIF search. */
+export interface Gif {
+  id: string;
+  title: string;
+  /** Full-size GIF, sent in the message */
+  url: string;
+  /** Small preview for the picker */
+  preview: string;
+  width: number;
+  height: number;
 }
 
 export type MemberRole = 'owner' | 'admin' | 'member';
@@ -107,6 +130,9 @@ export interface CallInvite {
 
 export interface ServerToClientEvents {
   'message:new': (m: Message) => void;
+  /** Edited, reacted to, or pinned */
+  'message:updated': (m: Message) => void;
+  'message:deleted': (p: { channelId: ID; messageId: ID }) => void;
   'presence:update': (p: { userId: ID; status: PresenceStatus }) => void;
   'presence:snapshot': (p: { online: ID[] }) => void;
   'typing': (p: { channelId: ID; user: PublicUser }) => void;
@@ -135,7 +161,11 @@ export interface ServerToClientEvents {
 
 export interface ClientToServerEvents {
   'channel:open': (channelId: ID) => void;
-  'message:send': (p: { channelId: ID; content: string }, ack: (r: { ok: boolean; error?: string }) => void) => void;
+  'message:send': (p: { channelId: ID; content: string; replyToId?: ID; forwarded?: boolean }, ack: (r: { ok: boolean; error?: string }) => void) => void;
+  'message:edit': (p: { messageId: ID; content: string }, ack: (r: { ok: boolean; error?: string }) => void) => void;
+  'message:delete': (p: { messageId: ID }, ack: (r: { ok: boolean; error?: string }) => void) => void;
+  'message:react': (p: { messageId: ID; emoji: string; on: boolean }, ack: (r: { ok: boolean; error?: string }) => void) => void;
+  'message:pin': (p: { messageId: ID; pinned: boolean }, ack: (r: { ok: boolean; error?: string }) => void) => void;
   'typing': (p: { channelId: ID }) => void;
   'call:invite': (p: { callId: string; to: ID }, ack: (r: { ok: boolean; error?: string }) => void) => void;
   'call:accept': (p: { callId: string; to: ID }) => void;

@@ -22,6 +22,7 @@ model User {
   tokenVersion Int             @default(0)
   memberships  Member[]
   messages     Message[]
+  reactions    Reaction[]
   ownedServers Server[]        @relation("owner")
   dmLinks      DmParticipant[]
 }
@@ -82,13 +83,33 @@ model Message {
   channelId String
   authorId  String
   content   String
-  /// text | call
+  /// text | call | join
   kind      String   @default("text")
   createdAt DateTime @default(now())
+  editedAt  DateTime?
+  /// Sent with "Forward" from another conversation
+  forwarded Boolean  @default(false)
+  pinned    Boolean  @default(false)
+  replyToId String?
+  replyTo   Message?   @relation("replies", fields: [replyToId], references: [id], onDelete: SetNull)
+  replies   Message[]  @relation("replies")
+  reactions Reaction[]
   channel   Channel  @relation(fields: [channelId], references: [id], onDelete: Cascade)
   author    User     @relation(fields: [authorId], references: [id], onDelete: Cascade)
 
   @@index([channelId, createdAt])
+}
+
+model Reaction {
+  messageId String
+  userId    String
+  /// The emoji itself, e.g. "👍"
+  emoji     String
+  createdAt DateTime @default(now())
+  message   Message  @relation(fields: [messageId], references: [id], onDelete: Cascade)
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([messageId, userId, emoji])
 }
 
 /// "Delete the SIP login this server's admins gave you" — waiting for the member's app to come online.
