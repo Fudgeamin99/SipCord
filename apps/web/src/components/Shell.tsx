@@ -1,0 +1,243 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { Channel, Message, PublicUser, ServerDetail, ServerSummary } from '@app/shared';
+import { api, getToken } from '../lib/api';
+import { openSocket, type AppSocket } from '../lib/socket';
+import { CallController } from '../calling/controller';
+import { useCalls } from '../calling/useCalls';
+import { ServerRail } from './ServerRail';
+import { ChannelSidebar, DmSidebar } from './Sidebars';
+import { ChatView } from './ChatView';
+import { VoiceView } from './VoiceView';
+import { MemberList } from './MemberList';
+import { UserPanel } from './UserPanel';
+import { AddServerModal } from './AddServerModal';
+import { SettingsModal } from './SettingsModal';
+import { CallOverlay, DialerModal } from './CallOverlay';
+
+export type View = { kind: 'server'; serverId: string; channelId: string | null } | { kind: 'dms'; channelId: string | null };
+
+export interface AppData {
+  me: PublicUser;
+  online: Set<string>;
+  socket: AppSocket;
+  calls: CallController;
+}
+
+export function Shell({ me, onMeChange, onSignOut }: { me: PublicUser; onMeChange: (u: PublicUser) => void; onSignOut: () => void }) {
+  const socket = useMemo(() => openSocket(getToken()!), []);
+  const calls = useMemo(() => new CallController(socket, me), [socket]); // eslint-disable-line react-hooks/exhaustive-deps
+  const callState = useCalls(calls);
+
+  const [servers, setServers] = useState<ServerSummary[]>([]);
+  const [details, setDetails] = useState<Record<string, ServerDetail>>({});
+  const [dms, setDms] = useState<Channel[]>([]);
+  const [view, setView] = useState<View>({ kind: 'dms', channelId: null });
+  const [online, setOnline] = useState<Set<string>>(new Set());
+  const [messages, setMessages] = useState<Record<string, Message[]>>({});
+  const [typing, setTyping] = useState<Record<string, { name: string; until: number }>>({});
+  const [modal, setModal] = useState<null | 'add-server' | 'settings' | 'dialer'>(null);
+  const [connected, setConnected] = useState(false);
+  const viewRef = useRef(view);
+  viewRef.current = view;
+
+  const loadServer = useCallback(async (id: string) => {
+    const r = await api<{ server: ServerDetail }>(`/api/servers/${id}`);
+    setDetails((d) => ({ ...d, [id]: r.server }));
+    return r.server;
+  }, []);
+
+  const openServer = useCallback(
+    async (id: string) => {
+      const detail = details[id] ?? (await loadServer(id));
+      const first = detail.channels.find((c) => c.kind === 'text');
+      setView({ kind: 'server', serverId: id, channelId: first?.id ?? null });
+    },
+    [details, loadServer],
+  );
+
+  // Initial load
+  useEffect(() => {
+    if (socket.disconnected) socket.connect(); // React dev mode mounts twice; reopen after the first cleanup
+    (async () => {
+      const [s, d, ice] = await Promise.all([
+        api<{ servers: ServerSummary[] }>('/api/servers'),
+        api<{ dms: Channel[] }>('/api/dms'),
+        api<{ iceServers: RTCIceServer[] }>('/api/ice'),
+      ]);
+      setServers(s.servers);
+      setDms(d.dms);
+      calls.setIceServers(ice.iceServers);
+      calls.connectSip().catch(() => {});
+      if (s.servers[0]) {
+        const detail = await loadServer(s.servers[0].id);
+        const first = detail.channels.find((c) => c.kind === 'text');
+        setView({ kind: 'server', serverId: detail.id, channelId: first?.id ?? null });
+      }
+    })().catch(() => {});
+    return () => {
+      calls.dispose();
+      socket.close();
+    };
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Realtime events
+  useEffect(() => {
+    const subs: [string, (...a: any[]) => void][] = [];
+    const on = (ev: string, fn: (...a: any[]) => void) => {
+      (socket as any).on(ev, fn);
+      subs.push([ev, fn]);
+    };
+    on('connect', () => setConnected(true));
+    on('disconnect', () => setConnected(false));
+    on('connect_error', (e: Error) => {
+      if (e.message === 'unauthorized') onSignOut();
+    });
+    on('presence:snapshot', ({ online }: { online: string[] }) => setOnline(new Set(online)));
+    on('presence:update', ({ userId, status }: { userId: string; status: string }) =>
+      setOnline((s) => {
+        const n = new Set(s);
+        status === 'online' ? n.add(userId) : n.delete(userId);
+        return n;
+      }),
+    );
+    on('message:new', (m: Message) => {
+      setMessages((all) => (all[m.channelId] ? { ...all, [m.channelId]: [...all[m.channelId], m] } : all));
+      setTyping((t) => {
+        if (!t[m.channelId]) return t;
+        const { [m.channelId]: _, ...rest } = t;
+        return rest;
+      });
+      // A DM from someone new: refresh the DM list
+      setDms((list) => {
+        if (!list.some((d) => d.id === m.channelId) && !Object.values(detailsRef.current).some((s) => s.channels.some((c) => c.id === m.channelId))) {
+          api<{ dms: Channel[] }>('/api/dms').then((r) => setDms(r.dms)).catch(() => {});
+        }
+        return list;
+      });
+    });
+    on('typing', ({ channelId, user }: { channelId: string; user: PublicUser }) => setTyping((t) => ({ ...t, [channelId]: { name: user.displayName, until: Date.now() + 4000 } })));
+    on('channel:created', (c: Channel) =>
+      setDetails((d) => (c.serverId && d[c.serverId] ? { ...d, [c.serverId]: { ...d[c.serverId], channels: [...d[c.serverId].channels, c] } } : d)),
+    );
+    on('member:joined', ({ serverId, user }: { serverId: string; user: PublicUser }) =>
+      setDetails((d) => (d[serverId] && !d[serverId].members.some((m) => m.id === user.id) ? { ...d, [serverId]: { ...d[serverId], members: [...d[serverId].members, user] } } : d)),
+    );
+    if (socket.connected) setConnected(true);
+    return () => {
+      for (const [ev, fn] of subs) (socket as any).off(ev, fn);
+    };
+  }, [socket]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const detailsRef = useRef(details);
+  detailsRef.current = details;
+
+  // Clear stale typing indicators
+  useEffect(() => {
+    const t = setInterval(() => setTyping((all) => Object.fromEntries(Object.entries(all).filter(([, v]) => v.until > Date.now()))), 1500);
+    return () => clearInterval(t);
+  }, []);
+
+  const loadMessages = useCallback(async (channelId: string) => {
+    const r = await api<{ messages: Message[] }>(`/api/channels/${channelId}/messages`);
+    setMessages((all) => ({ ...all, [channelId]: r.messages }));
+  }, []);
+
+  const openDmWith = useCallback(async (user: PublicUser) => {
+    const r = await api<{ dm: Channel }>('/api/dms', { body: { userId: user.id } });
+    setDms((list) => (list.some((d) => d.id === r.dm.id) ? list : [r.dm, ...list]));
+    setView({ kind: 'dms', channelId: r.dm.id });
+  }, []);
+
+  const server = view.kind === 'server' ? details[view.serverId] : undefined;
+  const channel: Channel | undefined =
+    view.kind === 'server' ? server?.channels.find((c) => c.id === view.channelId) : dms.find((d) => d.id === view.channelId);
+  const dmPeer = channel?.kind === 'dm' ? channel.participants?.find((p) => p.id !== me.id) : undefined;
+  const data: AppData = { me, online, socket, calls };
+
+  return (
+    <div className="shell">
+      <ServerRail
+        servers={servers}
+        active={view.kind === 'server' ? view.serverId : 'dms'}
+        onDms={() => setView({ kind: 'dms', channelId: dms[0]?.id ?? null })}
+        onServer={openServer}
+        onAdd={() => setModal('add-server')}
+      />
+      <aside className="sidebar">
+        {view.kind === 'server' && server ? (
+          <ChannelSidebar
+            data={data}
+            server={server}
+            activeChannelId={view.channelId}
+            voiceRooms={callState.voiceRooms}
+            onSelect={(c) => (c.kind === 'voice' ? calls.joinVoice(c.id).then(() => setView({ ...view, channelId: c.id })) : setView({ ...view, channelId: c.id }))}
+            onChannelAdded={() => loadServer(server.id)}
+          />
+        ) : (
+          <DmSidebar data={data} dms={dms} activeId={view.kind === 'dms' ? view.channelId : null} onSelect={(id) => setView({ kind: 'dms', channelId: id })} />
+        )}
+        <UserPanel data={data} sip={callState.sip} voice={callState.voice} onSettings={() => setModal('settings')} onDialer={() => setModal('dialer')} />
+      </aside>
+      <main className="main">
+        {!connected && <div className="banner warn" role="status">Reconnecting to SipCord…</div>}
+        {callState.error && (
+          <div className="banner error" role="alert">
+            {callState.error}
+            <button className="link" onClick={calls.clearError}>Dismiss</button>
+          </div>
+        )}
+        {channel?.kind === 'voice' ? (
+          <VoiceView data={data} channel={channel} voice={callState.voice} members={server?.members ?? []} />
+        ) : channel ? (
+          <ChatView
+            key={channel.id}
+            data={data}
+            channel={channel}
+            title={channel.kind === 'dm' ? dmPeer?.displayName ?? 'Direct message' : `# ${channel.name}`}
+            messages={messages[channel.id]}
+            typing={typing[channel.id]?.name}
+            onLoad={() => loadMessages(channel.id)}
+            onCall={dmPeer ? () => calls.callUser(dmPeer, online.has(dmPeer.id), channel.id) : undefined}
+            canCall={!callState.call}
+          />
+        ) : (
+          <Empty hasServers={servers.length > 0} onAdd={() => setModal('add-server')} />
+        )}
+      </main>
+      {server && view.kind === 'server' && channel?.kind === 'text' && (
+        <MemberList data={data} members={server.members} onMessage={openDmWith} voiceRooms={callState.voiceRooms} />
+      )}
+
+      {modal === 'add-server' && (
+        <AddServerModal
+          onClose={() => setModal(null)}
+          onDone={(s) => {
+            setServers((list) => (list.some((x) => x.id === s.id) ? list : [...list, s]));
+            setDetails((d) => ({ ...d, [s.id]: s }));
+            setView({ kind: 'server', serverId: s.id, channelId: s.channels.find((c) => c.kind === 'text')?.id ?? null });
+            setModal(null);
+          }}
+        />
+      )}
+      {modal === 'settings' && (
+        <SettingsModal data={data} sip={callState.sip} onClose={() => setModal(null)} onMeChange={onMeChange} onSignOut={onSignOut} />
+      )}
+      {modal === 'dialer' && <DialerModal data={data} sip={callState.sip} onClose={() => setModal(null)} onOpenSettings={() => setModal('settings')} />}
+      <CallOverlay data={data} call={callState.call} incoming={callState.incoming} />
+    </div>
+  );
+}
+
+function Empty({ hasServers, onAdd }: { hasServers: boolean; onAdd: () => void }) {
+  return (
+    <div className="empty">
+      <h2>{hasServers ? 'Pick a channel or conversation' : 'Welcome to SipCord'}</h2>
+      {!hasServers && (
+        <>
+          <p>Create a server for your friends or team, or join one with an invite link.</p>
+          <button className="primary" onClick={onAdd}>Add a server</button>
+        </>
+      )}
+    </div>
+  );
+}

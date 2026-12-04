@@ -1,0 +1,252 @@
+import crypto from 'node:crypto';
+import type { FastifyInstance } from 'fastify';
+import { z } from 'zod';
+import type { Channel, ServerDetail, ServerSummary } from '@app/shared';
+import { DUMMY_HASH, checkPassword, hashPassword, requireUser, signToken } from './auth';
+import { channelForUser, isMember, sharesSpace } from './access';
+import { db } from './db';
+import { toChannel, toMessage, toPublicUser } from './mappers';
+import { iceServersFor } from './turn';
+import type { Realtime } from './realtime';
+
+const newInviteCode = () => crypto.randomBytes(5).toString('base64url');
+
+const TEMPLATES: Record<string, { name: string; kind: 'text' | 'voice' }[]> = {
+  friends: [
+    { name: 'general', kind: 'text' },
+    { name: 'Lounge', kind: 'voice' },
+  ],
+  team: [
+    { name: 'announcements', kind: 'text' },
+    { name: 'general', kind: 'text' },
+    { name: 'Meeting Room', kind: 'voice' },
+    { name: 'Focus Room', kind: 'voice' },
+  ],
+  empty: [{ name: 'general', kind: 'text' }],
+};
+
+const sipUriSchema = z
+  .string()
+  .trim()
+  .max(200)
+  .regex(/^sips?:[^@\s]+@[^\s]+$/i, 'A SIP address looks like sip:user@domain.');
+
+function serverSummary(s: { id: string; name: string; ownerId: string; inviteCode: string }): ServerSummary {
+  return { id: s.id, name: s.name, ownerId: s.ownerId, inviteCode: s.inviteCode };
+}
+
+async function serverDetail(serverId: string): Promise<ServerDetail | null> {
+  const s = await db.server.findUnique({
+    where: { id: serverId },
+    include: {
+      channels: { orderBy: [{ position: 'asc' }, { createdAt: 'asc' }] },
+      members: { include: { user: true } },
+    },
+  });
+  if (!s) return null;
+  return {
+    ...serverSummary(s),
+    channels: s.channels.map((c) => toChannel(c)),
+    members: s.members.map((m) => toPublicUser(m.user)),
+  };
+}
+
+export function registerRoutes(app: FastifyInstance, rt: Realtime) {
+  app.get('/api/health', async () => ({ ok: true }));
+
+  // ---- Auth ---------------------------------------------------------------
+  const credentials = z.object({
+    email: z.string().trim().toLowerCase().email(),
+    password: z.string().min(10, 'Use at least 10 characters.').max(72, 'Use at most 72 characters.'),
+  });
+
+  app.post('/api/auth/register', { config: { rateLimit: { max: 5, timeWindow: '10 minutes' } } }, async (req, reply) => {
+    const body = credentials.extend({ displayName: z.string().trim().min(1).max(40) }).safeParse(req.body);
+    if (!body.success) return reply.code(400).send({ error: body.error.issues[0].message });
+    const exists = await db.user.findUnique({ where: { email: body.data.email } });
+    if (exists) return reply.code(409).send({ error: 'That email already has an account.' });
+    const user = await db.user.create({
+      data: {
+        email: body.data.email,
+        displayName: body.data.displayName,
+        passwordHash: await hashPassword(body.data.password),
+      },
+    });
+    return { token: signToken(user.id), user: toPublicUser(user) };
+  });
+
+  app.post('/api/auth/login', { config: { rateLimit: { max: 10, timeWindow: '5 minutes' } } }, async (req, reply) => {
+    const body = z.object({ email: z.string().trim().toLowerCase().email(), password: z.string().min(1).max(200) }).safeParse(req.body);
+    if (!body.success) return reply.code(400).send({ error: 'Enter your email and password.' });
+    const user = await db.user.findUnique({ where: { email: body.data.email } });
+    const valid = await checkPassword(body.data.password, user?.passwordHash ?? DUMMY_HASH);
+    if (!user || !valid) {
+      return reply.code(401).send({ error: 'Wrong email or password.' });
+    }
+    return { token: signToken(user.id), user: toPublicUser(user) };
+  });
+
+  // ---- Everything below needs a signed-in user -----------------------------
+  app.register(async (auth) => {
+    auth.addHook('preHandler', requireUser);
+
+    auth.get('/api/me', async (req, reply) => {
+      const user = await db.user.findUnique({ where: { id: req.userId } });
+      if (!user) return reply.code(401).send({ error: 'Sign in again.' });
+      return { user: toPublicUser(user), email: user.email };
+    });
+
+    auth.patch('/api/me', async (req, reply) => {
+      const body = z
+        .object({
+          displayName: z.string().trim().min(1).max(40).optional(),
+          publicSipUri: z.union([sipUriSchema, z.literal(''), z.null()]).optional(),
+        })
+        .safeParse(req.body);
+      if (!body.success) return reply.code(400).send({ error: body.error.issues[0].message });
+      const { displayName, publicSipUri } = body.data;
+      const user = await db.user.update({
+        where: { id: req.userId },
+        data: {
+          ...(displayName !== undefined ? { displayName } : {}),
+          ...(publicSipUri !== undefined ? { publicSipUri: publicSipUri || null } : {}),
+        },
+      });
+      return { user: toPublicUser(user) };
+    });
+
+    auth.get('/api/ice', async (req) => ({ iceServers: iceServersFor(req.userId) }));
+
+    // ---- Servers -------------------------------------------------------------
+    auth.get('/api/servers', async (req) => {
+      const servers = await db.server.findMany({
+        where: { members: { some: { userId: req.userId } } },
+        orderBy: { createdAt: 'asc' },
+      });
+      return { servers: servers.map(serverSummary) };
+    });
+
+    auth.post('/api/servers', async (req, reply) => {
+      const body = z
+        .object({
+          name: z.string().trim().min(1).max(60),
+          template: z.enum(['friends', 'team', 'empty']).default('friends'),
+        })
+        .safeParse(req.body);
+      if (!body.success) return reply.code(400).send({ error: body.error.issues[0].message });
+      const server = await db.server.create({
+        data: {
+          name: body.data.name,
+          ownerId: req.userId,
+          inviteCode: newInviteCode(),
+          members: { create: { userId: req.userId, role: 'owner' } },
+          channels: {
+            create: TEMPLATES[body.data.template].map((c, i) => ({ ...c, position: i })),
+          },
+        },
+      });
+      rt.joinServerRoom(req.userId, server.id);
+      return { server: await serverDetail(server.id) };
+    });
+
+    auth.get<{ Params: { id: string } }>('/api/servers/:id', async (req, reply) => {
+      if (!(await isMember(req.userId, req.params.id))) return reply.code(404).send({ error: 'Server not found.' });
+      return { server: await serverDetail(req.params.id) };
+    });
+
+    auth.post<{ Params: { id: string } }>('/api/servers/:id/channels', async (req, reply) => {
+      const server = await db.server.findUnique({ where: { id: req.params.id } });
+      if (!server || server.ownerId !== req.userId) {
+        return reply.code(403).send({ error: 'Only the server owner can add channels.' });
+      }
+      const body = z
+        .object({ name: z.string().trim().min(1).max(60), kind: z.enum(['text', 'voice']) })
+        .safeParse(req.body);
+      if (!body.success) return reply.code(400).send({ error: body.error.issues[0].message });
+      const count = await db.channel.count({ where: { serverId: server.id } });
+      const name = body.data.kind === 'text' ? body.data.name.toLowerCase().replace(/\s+/g, '-') : body.data.name;
+      const channel = toChannel(
+        await db.channel.create({ data: { serverId: server.id, name, kind: body.data.kind, position: count } }),
+      );
+      rt.toServer(server.id, 'channel:created', channel);
+      return { channel };
+    });
+
+    // ---- Invites -------------------------------------------------------------
+    auth.get<{ Params: { code: string } }>('/api/invites/:code', { config: { rateLimit: { max: 30, timeWindow: '10 minutes' } } }, async (req, reply) => {
+      const server = await db.server.findUnique({
+        where: { inviteCode: req.params.code },
+        include: { _count: { select: { members: true } } },
+      });
+      if (!server) return reply.code(404).send({ error: 'That invite is not valid.' });
+      return { server: { id: server.id, name: server.name, memberCount: server._count.members } };
+    });
+
+    auth.post<{ Params: { code: string } }>('/api/invites/:code/join', { config: { rateLimit: { max: 20, timeWindow: '10 minutes' } } }, async (req, reply) => {
+      const server = await db.server.findUnique({ where: { inviteCode: req.params.code } });
+      if (!server) return reply.code(404).send({ error: 'That invite is not valid.' });
+      const already = await isMember(req.userId, server.id);
+      if (!already) {
+        await db.member.create({ data: { userId: req.userId, serverId: server.id } });
+        const user = await db.user.findUniqueOrThrow({ where: { id: req.userId } });
+        rt.toServer(server.id, 'member:joined', { serverId: server.id, user: toPublicUser(user) });
+        rt.joinServerRoom(req.userId, server.id);
+      }
+      return { server: await serverDetail(server.id) };
+    });
+
+    // ---- Messages ------------------------------------------------------------
+    auth.get<{ Params: { id: string }; Querystring: { before?: string } }>(
+      '/api/channels/:id/messages',
+      async (req, reply) => {
+        const channel = await channelForUser(req.userId, req.params.id);
+        if (!channel || channel.kind === 'voice') return reply.code(404).send({ error: 'Channel not found.' });
+        const before = req.query.before ? new Date(req.query.before) : undefined;
+        const rows = await db.message.findMany({
+          where: { channelId: channel.id, ...(before && !isNaN(+before) ? { createdAt: { lt: before } } : {}) },
+          include: { author: true },
+          orderBy: { createdAt: 'desc' },
+          take: 50,
+        });
+        return { messages: rows.reverse().map(toMessage) };
+      },
+    );
+
+    // ---- Direct messages -----------------------------------------------------
+    auth.get('/api/dms', async (req) => {
+      const channels = await db.channel.findMany({
+        where: { kind: 'dm', participants: { some: { userId: req.userId } } },
+        include: { participants: { include: { user: true } } },
+        orderBy: { createdAt: 'desc' },
+      });
+      const dms: Channel[] = channels.map((c) =>
+        toChannel(c, c.participants.map((p) => toPublicUser(p.user))),
+      );
+      return { dms };
+    });
+
+    auth.post('/api/dms', async (req, reply) => {
+      const body = z.object({ userId: z.string().min(1) }).safeParse(req.body);
+      if (!body.success) return reply.code(400).send({ error: 'Pick someone to message.' });
+      const other = body.data.userId;
+      if (other === req.userId) return reply.code(400).send({ error: 'You cannot message yourself.' });
+      if (!(await sharesSpace(req.userId, other))) {
+        return reply.code(403).send({ error: 'You can only message people who share a server with you.' });
+      }
+      let channel = await db.channel.findFirst({
+        where: {
+          kind: 'dm',
+          AND: [{ participants: { some: { userId: req.userId } } }, { participants: { some: { userId: other } } }],
+        },
+        include: { participants: { include: { user: true } } },
+      });
+      if (!channel) {
+        channel = await db.channel.create({
+          data: { kind: 'dm', name: 'dm', participants: { create: [{ userId: req.userId }, { userId: other }] } },
+          include: { participants: { include: { user: true } } },
+        });
+      }
+      return { dm: toChannel(channel, channel.participants.map((p) => toPublicUser(p.user))) };
+    });
+  });
+}

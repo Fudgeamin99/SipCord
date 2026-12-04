@@ -1,0 +1,83 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id           String          @id @default(cuid())
+  email        String          @unique
+  passwordHash String
+  displayName  String
+  /// Optional SIP address shown on the profile so others can call it over SIP.
+  /// The SIP password itself never leaves the user's device.
+  publicSipUri String?
+  createdAt    DateTime        @default(now())
+  memberships  Member[]
+  messages     Message[]
+  ownedServers Server[]        @relation("owner")
+  dmLinks      DmParticipant[]
+}
+
+model Server {
+  id         String    @id @default(cuid())
+  name       String
+  ownerId    String
+  owner      User      @relation("owner", fields: [ownerId], references: [id])
+  inviteCode String    @unique
+  createdAt  DateTime  @default(now())
+  members    Member[]
+  channels   Channel[]
+}
+
+model Member {
+  userId   String
+  serverId String
+  role     String   @default("member")
+  joinedAt DateTime @default(now())
+  user     User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  server   Server   @relation(fields: [serverId], references: [id], onDelete: Cascade)
+
+  @@id([userId, serverId])
+}
+
+model Channel {
+  id           String          @id @default(cuid())
+  serverId     String?
+  server       Server?         @relation(fields: [serverId], references: [id], onDelete: Cascade)
+  name         String
+  /// text | voice | dm
+  kind         String
+  position     Int             @default(0)
+  createdAt    DateTime        @default(now())
+  messages     Message[]
+  participants DmParticipant[]
+
+  @@index([serverId])
+}
+
+model DmParticipant {
+  channelId String
+  userId    String
+  channel   Channel @relation(fields: [channelId], references: [id], onDelete: Cascade)
+  user      User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([channelId, userId])
+}
+
+model Message {
+  id        String   @id @default(cuid())
+  channelId String
+  authorId  String
+  content   String
+  /// text | call
+  kind      String   @default("text")
+  createdAt DateTime @default(now())
+  channel   Channel  @relation(fields: [channelId], references: [id], onDelete: Cascade)
+  author    User     @relation(fields: [authorId], references: [id], onDelete: Cascade)
+
+  @@index([channelId, createdAt])
+}

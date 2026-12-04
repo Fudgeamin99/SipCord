@@ -1,0 +1,136 @@
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { io as connect, type Socket } from 'socket.io-client';
+import type { AddressInfo } from 'node:net';
+import { buildApp } from './app';
+import { db } from './db';
+
+process.env.NODE_ENV = 'test';
+let base = '';
+let close: () => Promise<void>;
+const sockets: Socket[] = [];
+const uniq = Date.now().toString(36);
+
+async function api(path: string, opts: { method?: string; token?: string; body?: unknown } = {}) {
+  const res = await fetch(base + path, {
+    method: opts.method ?? (opts.body ? 'POST' : 'GET'),
+    headers: {
+      ...(opts.body ? { 'content-type': 'application/json' } : {}),
+      ...(opts.token ? { authorization: `Bearer ${opts.token}` } : {}),
+    },
+    body: opts.body ? JSON.stringify(opts.body) : undefined,
+  });
+  return { status: res.status, body: (await res.json()) as any };
+}
+
+function socketFor(token: string): Promise<Socket> {
+  return new Promise((resolve, reject) => {
+    const s = connect(base, { auth: { token }, transports: ['websocket'] });
+    sockets.push(s);
+    s.on('connect', () => resolve(s));
+    s.on('connect_error', reject);
+  });
+}
+
+const next = <T>(s: Socket, ev: string) => new Promise<T>((r) => s.once(ev, r));
+
+beforeAll(async () => {
+  const { app } = await buildApp();
+  await app.listen({ port: 0, host: '127.0.0.1' });
+  base = `http://127.0.0.1:${(app.server.address() as AddressInfo).port}`;
+  close = async () => {
+    sockets.forEach((s) => s.close());
+    await app.close();
+    await db.$disconnect();
+  };
+});
+afterAll(() => close());
+
+describe('SipCord API', () => {
+  let alice: { token: string; user: any };
+  let bob: { token: string; user: any };
+  let server: any;
+
+  it('registers and signs in', async () => {
+    const a = await api('/api/auth/register', { body: { email: `alice-${uniq}@test.dev`, password: 'password123', displayName: 'Alice' } });
+    expect(a.status).toBe(200);
+    alice = a.body;
+    bob = (await api('/api/auth/register', { body: { email: `bob-${uniq}@test.dev`, password: 'password123', displayName: 'Bob' } })).body;
+    const login = await api('/api/auth/login', { body: { email: `alice-${uniq}@test.dev`, password: 'password123' } });
+    expect(login.status).toBe(200);
+    const bad = await api('/api/auth/login', { body: { email: `alice-${uniq}@test.dev`, password: 'wrongpass1' } });
+    expect(bad.status).toBe(401);
+    expect((await api('/api/servers')).status).toBe(401);
+  });
+
+  it('saves a public SIP address and rejects a bad one', async () => {
+    const ok = await api('/api/me', { method: 'PATCH', token: bob.token, body: { publicSipUri: 'sip:1077@pbx.example.com' } });
+    expect(ok.body.user.publicSipUri).toBe('sip:1077@pbx.example.com');
+    const bad = await api('/api/me', { method: 'PATCH', token: bob.token, body: { publicSipUri: 'not a uri' } });
+    expect(bad.status).toBe(400);
+  });
+
+  it('creates a server from a template and joins by invite', async () => {
+    const r = await api('/api/servers', { token: alice.token, body: { name: 'Game Squad', template: 'friends' } });
+    server = r.body.server;
+    expect(server.channels.map((c: any) => c.kind)).toEqual(['text', 'voice']);
+    expect((await api(`/api/servers/${server.id}`, { token: bob.token })).status).toBe(404);
+    const joined = await api(`/api/invites/${server.inviteCode}/join`, { token: bob.token, body: {} });
+    expect(joined.body.server.members).toHaveLength(2);
+  });
+
+  it('delivers chat messages in real time and stores them', async () => {
+    const [sa, sb] = [await socketFor(alice.token), await socketFor(bob.token)];
+    const general = server.channels.find((c: any) => c.kind === 'text');
+    const received = next<any>(sb, 'message:new');
+    const ack = await sa.emitWithAck('message:send', { channelId: general.id, content: 'hello bob' });
+    expect(ack.ok).toBe(true);
+    expect((await received).content).toBe('hello bob');
+    const history = await api(`/api/channels/${general.id}/messages`, { token: bob.token });
+    expect(history.body.messages.at(-1).content).toBe('hello bob');
+  });
+
+  it('rings, accepts and relays signaling for a direct call', async () => {
+    const [sa, sb] = [await socketFor(alice.token), await socketFor(bob.token)];
+    const incoming = next<any>(sb, 'call:incoming');
+    const ack = await sa.emitWithAck('call:invite', { callId: `c-${uniq}`, to: bob.user.id });
+    expect(ack.ok).toBe(true);
+    expect((await incoming).from.displayName).toBe('Alice');
+    const accepted = next<any>(sa, 'call:accepted');
+    sb.emit('call:accept', { callId: `c-${uniq}`, to: alice.user.id });
+    await accepted;
+    const signal = next<any>(sb, 'rtc:signal');
+    sa.emit('rtc:signal', { callId: `c-${uniq}`, to: bob.user.id, description: { type: 'offer', sdp: 'x' } });
+    expect((await signal).from).toBe(alice.user.id);
+  });
+
+  it('opens a DM and keeps strangers out', async () => {
+    const dm = await api('/api/dms', { token: alice.token, body: { userId: bob.user.id } });
+    expect(dm.body.dm.participants).toHaveLength(2);
+    const again = await api('/api/dms', { token: bob.token, body: { userId: alice.user.id } });
+    expect(again.body.dm.id).toBe(dm.body.dm.id);
+    const eve = (await api('/api/auth/register', { body: { email: `eve-${uniq}@test.dev`, password: 'password123', displayName: 'Eve' } })).body;
+    expect((await api(`/api/channels/${dm.body.dm.id}/messages`, { token: eve.token })).status).toBe(404);
+    expect((await api('/api/dms', { token: eve.token, body: { userId: alice.user.id } })).status).toBe(403);
+  });
+
+  it('lets members join a voice channel and see each other', async () => {
+    const [sa, sb] = [await socketFor(alice.token), await socketFor(bob.token)];
+    const voice = server.channels.find((c: any) => c.kind === 'voice');
+    const first = await sa.emitWithAck('voice:join', voice.id);
+    expect(first).toMatchObject({ ok: true, users: [] });
+    const peerJoined = next<any>(sa, 'voice:peer-joined');
+    const second = await sb.emitWithAck('voice:join', voice.id);
+    expect(second.users.map((u: any) => u.id)).toEqual([alice.user.id]);
+    expect((await peerJoined).user.id).toBe(bob.user.id);
+  });
+
+  it('rejects forged tokens and throttles password guessing', async () => {
+    expect((await api('/api/me', { token: alice.token + 'x' })).status).toBe(401);
+    const statuses: number[] = [];
+    for (let i = 0; i < 12; i++) {
+      statuses.push((await api('/api/auth/login', { body: { email: `nobody-${uniq}@test.dev`, password: 'guess-' + i } })).status);
+    }
+    expect(statuses.slice(0, 5).every((s) => s === 401)).toBe(true);
+    expect(statuses.at(-1)).toBe(429);
+  });
+});

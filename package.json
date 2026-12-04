@@ -1,0 +1,13 @@
+{
+  "name": "sipcord",
+  "private": true,
+  "workspaces": ["packages/*", "apps/*"],
+  "scripts": {
+    "dev:server": "npm run dev -w @app/server",
+    "dev:web": "npm run dev -w @app/web",
+    "dev:desktop": "npm run dev -w @app/desktop",
+    "build": "npm run build -w @app/shared && npm run build -w @app/server && npm run build -w @app/web",
+    "test": "npm test -w @app/shared && npm test -w @app/server",
+    "typecheck": "npm run typecheck --workspaces --if-present"
+  }
+}

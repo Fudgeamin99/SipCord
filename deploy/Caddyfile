@@ -1,0 +1,25 @@
+# Caddy gets and renews a free TLS certificate for your domain automatically.
+{$SIPCORD_DOMAIN} {
+	encode gzip
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options nosniff
+		Referrer-Policy no-referrer
+		X-Frame-Options DENY
+		Permissions-Policy "microphone=(self), camera=(), geolocation=()"
+		-Server
+	}
+
+	handle /api/* {
+		reverse_proxy server:4000
+	}
+	handle /socket.io/* {
+		reverse_proxy server:4000
+	}
+	handle {
+		root * /srv
+		try_files {path} /index.html
+		file_server
+	}
+}

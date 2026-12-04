@@ -1,0 +1,26 @@
+{
+  "name": "@app/desktop",
+  "version": "0.1.0",
+  "private": true,
+  "main": "main.cjs",
+  "description": "SipCord desktop app (Electron shell around the web app)",
+  "scripts": {
+    "dev": "cross-env SIPCORD_URL=http://localhost:5173 electron .",
+    "start": "electron .",
+    "dist": "npm run build -w @app/web && electron-builder"
+  },
+  "devDependencies": {
+    "cross-env": "^7.0.3",
+    "electron": "^33.2.0",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "app.sipcord.desktop",
+    "productName": "SipCord",
+    "directories": { "output": "out" },
+    "files": ["main.cjs", "preload.cjs", { "from": "../web/dist", "to": "web" }],
+    "mac": { "category": "public.app-category.social-networking" },
+    "linux": { "target": ["AppImage"] },
+    "win": { "target": ["nsis"] }
+  }
+}

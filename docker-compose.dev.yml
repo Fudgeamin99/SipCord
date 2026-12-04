@@ -1,0 +1,13 @@
+# Local development: just the database and a TURN relay. Run the server and web app with npm.
+services:
+  db:
+    image: postgres:16-alpine
+    environment: { POSTGRES_USER: sipcord, POSTGRES_PASSWORD: sipcord, POSTGRES_DB: sipcord }
+    ports: ["127.0.0.1:5432:5432"]
+    volumes: [devdb:/var/lib/postgresql/data]
+  turn:
+    image: coturn/coturn:4.6
+    command: ["-n", "--listening-port=3478", "--use-auth-secret", "--static-auth-secret=change-me-turn-secret", "--realm=localhost", "--fingerprint", "--no-cli"]
+    ports: ["3478:3478/udp", "3478:3478/tcp"]
+volumes:
+  devdb:

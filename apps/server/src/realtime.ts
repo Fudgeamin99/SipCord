@@ -1,0 +1,288 @@
+import type { Server as HttpServer } from 'node:http';
+import { Server, type Socket } from 'socket.io';
+import type { ClientToServerEvents, PublicUser, ServerToClientEvents } from '@app/shared';
+import { channelForUser, contactIds } from './access';
+import { verifyToken } from './auth';
+import { config } from './config';
+import { db } from './db';
+import { toMessage, toPublicUser } from './mappers';
+
+type IO = Server<ClientToServerEvents, ServerToClientEvents>;
+type Sock = Socket<ClientToServerEvents, ServerToClientEvents, Record<string, never>, { user: PublicUser; serverIds: string[]; contacts: Set<string> }>;
+
+const userRoom = (id: string) => `user:${id}`;
+const serverRoom = (id: string) => `server:${id}`;
+const voiceRoom = (id: string) => `voice:${id}`;
+
+interface ActiveCall {
+  a: string;
+  b: string;
+  accepted: boolean;
+}
+
+export class Realtime {
+  readonly io: IO;
+  /** userId -> number of connected sockets */
+  private online = new Map<string, number>();
+  /** channelId -> (userId -> user) */
+  private voice = new Map<string, Map<string, PublicUser>>();
+  /** socketId -> voice channel it is in */
+  private socketVoice = new Map<string, string>();
+  private calls = new Map<string, ActiveCall>();
+
+  constructor(http: HttpServer) {
+    this.io = new Server(http, {
+      cors: { origin: config.corsOrigins, credentials: true },
+      maxHttpBufferSize: 64 * 1024,
+    });
+
+    this.io.use(async (socket, next) => {
+      const token = (socket.handshake.auth as { token?: string })?.token ?? '';
+      const userId = verifyToken(token);
+      if (!userId) return next(new Error('unauthorized'));
+      const user = await db.user.findUnique({ where: { id: userId } });
+      if (!user) return next(new Error('unauthorized'));
+      // Load everything the connection needs up front, so no event arrives before handlers exist.
+      const memberships = await db.member.findMany({ where: { userId }, select: { serverId: true } });
+      const data = (socket as Sock).data;
+      data.user = toPublicUser(user);
+      data.serverIds = memberships.map((m) => m.serverId);
+      data.contacts = await contactIds(userId);
+      next();
+    });
+
+    this.io.on('connection', (s) => this.onConnection(s as Sock));
+  }
+
+  isOnline(userId: string) {
+    return (this.online.get(userId) ?? 0) > 0;
+  }
+
+  toServer<E extends keyof ServerToClientEvents>(serverId: string, event: E, ...args: Parameters<ServerToClientEvents[E]>) {
+    this.io.to(serverRoom(serverId)).emit(event, ...args);
+  }
+
+  /** Called after a user creates or joins a server, so their open sockets get its events. */
+  joinServerRoom(userId: string, serverId: string) {
+    this.io.in(userRoom(userId)).socketsJoin(serverRoom(serverId));
+  }
+
+  private onConnection(socket: Sock) {
+    const me = socket.data.user;
+    // Per-connection flood protection: each event type gets its own budget.
+    const limit = rateLimiter({
+      'message:send': [10, 10_000],
+      typing: [10, 10_000],
+      'call:invite': [5, 60_000],
+      'voice:join': [10, 60_000],
+      'rtc:signal': [400, 10_000],
+    });
+    socket.use(([event], next) => (limit(String(event)) ? next() : next(new Error('rate limited'))));
+    socket.on('error', () => socket.emit('error:message', { message: 'Slow down a little.' }));
+    socket.join(userRoom(me.id));
+
+    const { serverIds, contacts } = socket.data;
+    for (const id of serverIds) socket.join(serverRoom(id));
+
+    // Presence
+    const wasOnline = this.isOnline(me.id);
+    this.online.set(me.id, (this.online.get(me.id) ?? 0) + 1);
+    if (!wasOnline) {
+      for (const id of contacts) this.io.to(userRoom(id)).emit('presence:update', { userId: me.id, status: 'online' });
+    }
+    socket.emit('presence:snapshot', { online: [...contacts].filter((id) => this.isOnline(id)) });
+    void this.sendVoiceSnapshot(socket, serverIds);
+
+    // ---- Chat ----------------------------------------------------------------
+    socket.on('message:send', async ({ channelId, content }, ack) => {
+      try {
+        const text = String(content ?? '').trim();
+        if (!text) return ack({ ok: false, error: 'Message is empty.' });
+        if (text.length > 4000) return ack({ ok: false, error: 'Messages can be up to 4000 characters.' });
+        const channel = await channelForUser(me.id, channelId);
+        if (!channel || channel.kind === 'voice') return ack({ ok: false, error: 'You cannot post here.' });
+        const msg = await db.message.create({
+          data: { channelId, authorId: me.id, content: text },
+          include: { author: true },
+        });
+        this.deliver(channel, 'message:new', toMessage(msg));
+        ack({ ok: true });
+      } catch (e) {
+        ack({ ok: false, error: 'Could not send the message.' });
+      }
+    });
+
+    socket.on('typing', async ({ channelId }) => {
+      const channel = await channelForUser(me.id, channelId);
+      if (!channel || channel.kind === 'voice') return;
+      if (channel.serverId) socket.to(serverRoom(channel.serverId)).emit('typing', { channelId, user: me });
+      else for (const p of channel.participants) if (p.userId !== me.id) this.io.to(userRoom(p.userId)).emit('typing', { channelId, user: me });
+    });
+
+    // ---- Direct 1:1 calls (in-app WebRTC) -----------------------------------
+    socket.on('call:invite', async ({ callId, to }, ack) => {
+      if (typeof callId !== 'string' || !callId || this.calls.has(callId)) return ack({ ok: false, error: 'Bad call id.' });
+      if (!(await contactIds(me.id)).has(to)) return ack({ ok: false, error: 'You can only call people you share a server with.' });
+      if (!this.isOnline(to)) return ack({ ok: false, error: 'They are offline.' });
+      this.calls.set(callId, { a: me.id, b: to, accepted: false });
+      this.io.to(userRoom(to)).emit('call:incoming', { callId, from: me, to });
+      ack({ ok: true });
+      // Ring for at most 45 seconds.
+      setTimeout(() => {
+        const c = this.calls.get(callId);
+        if (c && !c.accepted) {
+          this.calls.delete(callId);
+          this.io.to(userRoom(c.a)).to(userRoom(c.b)).emit('call:ended', { callId, by: c.b });
+        }
+      }, 45_000);
+    });
+
+    socket.on('call:accept', ({ callId }) => {
+      const c = this.calls.get(callId);
+      if (!c || c.b !== me.id) return;
+      c.accepted = true;
+      this.io.to(userRoom(c.a)).emit('call:accepted', { callId, by: me.id });
+      // Tell the callee's other devices to stop ringing.
+      socket.to(userRoom(me.id)).emit('call:ended', { callId, by: me.id });
+    });
+
+    socket.on('call:decline', ({ callId }) => {
+      const c = this.calls.get(callId);
+      if (!c || c.b !== me.id) return;
+      this.calls.delete(callId);
+      this.io.to(userRoom(c.a)).emit('call:declined', { callId, by: me.id });
+      socket.to(userRoom(me.id)).emit('call:ended', { callId, by: me.id });
+    });
+
+    socket.on('call:end', async ({ callId, durationSec, dmChannelId }) => {
+      const c = this.calls.get(callId);
+      if (!c || (c.a !== me.id && c.b !== me.id)) return;
+      this.calls.delete(callId);
+      const other = c.a === me.id ? c.b : c.a;
+      this.io.to(userRoom(other)).to(userRoom(me.id)).emit('call:ended', { callId, by: me.id });
+      if (dmChannelId) await this.logCall(dmChannelId, c, durationSec);
+    });
+
+    // ---- WebRTC signaling relay ----------------------------------------------
+    socket.on('rtc:signal', (signal) => {
+      if (!signal || typeof signal.to !== 'string' || typeof signal.callId !== 'string') return;
+      if (signal.description && (typeof signal.description.sdp !== 'string' || signal.description.sdp.length > 20_000)) return;
+      const allowed = signal.channelId
+        ? this.voice.get(signal.channelId)?.has(me.id) && this.voice.get(signal.channelId)?.has(signal.to)
+        : (() => {
+            const c = this.calls.get(signal.callId);
+            return !!c && ((c.a === me.id && c.b === signal.to) || (c.b === me.id && c.a === signal.to));
+          })();
+      if (!allowed) return;
+      this.io.to(userRoom(signal.to)).emit('rtc:signal', {
+        callId: signal.callId,
+        channelId: signal.channelId,
+        to: signal.to,
+        from: me.id,
+        description: signal.description ? { type: signal.description.type, sdp: signal.description.sdp } : undefined,
+        candidate: signal.candidate,
+      });
+    });
+
+    // ---- Voice channels (peer-to-peer mesh) ----------------------------------
+    socket.on('voice:join', async (channelId, ack) => {
+      const channel = await channelForUser(me.id, channelId);
+      if (!channel || channel.kind !== 'voice' || !channel.serverId) return ack({ ok: false, error: 'Voice channel not found.' });
+      const room = this.voice.get(channelId) ?? new Map<string, PublicUser>();
+      if (!room.has(me.id) && room.size >= config.maxVoiceParticipants) {
+        return ack({ ok: false, error: `This channel is full (${config.maxVoiceParticipants} people).` });
+      }
+      this.leaveVoice(socket);
+      const existing = [...room.values()].filter((u) => u.id !== me.id);
+      room.set(me.id, me);
+      this.voice.set(channelId, room);
+      this.socketVoice.set(socket.id, channelId);
+      socket.join(voiceRoom(channelId));
+      socket.to(voiceRoom(channelId)).emit('voice:peer-joined', { channelId, user: me });
+      this.toServer(channel.serverId, 'voice:state', { channelId, users: [...room.values()] });
+      ack({ ok: true, users: existing });
+    });
+
+    socket.on('voice:leave', () => this.leaveVoice(socket));
+
+    socket.on('disconnect', () => {
+      this.leaveVoice(socket);
+      const n = (this.online.get(me.id) ?? 1) - 1;
+      if (n > 0) {
+        this.online.set(me.id, n);
+        return;
+      }
+      this.online.delete(me.id);
+      for (const id of contacts) this.io.to(userRoom(id)).emit('presence:update', { userId: me.id, status: 'offline' });
+      for (const [callId, c] of this.calls) {
+        if (c.a === me.id || c.b === me.id) {
+          this.calls.delete(callId);
+          const other = c.a === me.id ? c.b : c.a;
+          this.io.to(userRoom(other)).emit('call:ended', { callId, by: me.id });
+        }
+      }
+    });
+  }
+
+  private async sendVoiceSnapshot(socket: Sock, serverIds: string[]) {
+    for (const [channelId, users] of this.voice) {
+      const ch = await db.channel.findUnique({ where: { id: channelId }, select: { serverId: true } });
+      if (ch?.serverId && serverIds.includes(ch.serverId)) socket.emit('voice:state', { channelId, users: [...users.values()] });
+    }
+  }
+
+  private async leaveVoice(socket: Sock) {
+    const channelId = this.socketVoice.get(socket.id);
+    if (!channelId) return;
+    this.socketVoice.delete(socket.id);
+    socket.leave(voiceRoom(channelId));
+    const room = this.voice.get(channelId);
+    const me = socket.data.user;
+    if (!room) return;
+    room.delete(me.id);
+    if (room.size === 0) this.voice.delete(channelId);
+    this.io.to(voiceRoom(channelId)).emit('voice:peer-left', { channelId, userId: me.id });
+    const ch = await db.channel.findUnique({ where: { id: channelId }, select: { serverId: true } });
+    if (ch?.serverId) this.toServer(ch.serverId, 'voice:state', { channelId, users: [...(room?.values() ?? [])] });
+  }
+
+  private deliver(
+    channel: { serverId: string | null; participants: { userId: string }[] },
+    event: 'message:new',
+    payload: Parameters<ServerToClientEvents['message:new']>[0],
+  ) {
+    if (channel.serverId) this.io.to(serverRoom(channel.serverId)).emit(event, payload);
+    else this.io.to(channel.participants.map((p) => userRoom(p.userId))).emit(event, payload);
+  }
+
+  private async logCall(dmChannelId: string, call: ActiveCall, durationSec?: number) {
+    const channel = await channelForUser(call.a, dmChannelId);
+    if (!channel || channel.kind !== 'dm' || !channel.participants.some((p) => p.userId === call.b)) return;
+    const secs = Math.max(0, Math.round(Number(durationSec) || 0));
+    const content = call.accepted && secs > 0
+      ? `Call ended · ${Math.floor(secs / 60)}m ${secs % 60}s · direct`
+      : 'Missed call';
+    const msg = await db.message.create({
+      data: { channelId: dmChannelId, authorId: call.a, content, kind: 'call' },
+      include: { author: true },
+    });
+    this.deliver(channel, 'message:new', toMessage(msg));
+  }
+}
+
+/** Fixed-window counter per event name: [max events, window in ms]. */
+function rateLimiter(rules: Record<string, [number, number]>) {
+  const windows = new Map<string, { start: number; count: number }>();
+  return (event: string) => {
+    const rule = rules[event];
+    if (!rule) return true;
+    const now = Date.now();
+    const w = windows.get(event);
+    if (!w || now - w.start > rule[1]) {
+      windows.set(event, { start: now, count: 1 });
+      return true;
+    }
+    w.count += 1;
+    return w.count <= rule[0];
+  };
+}
