@@ -395,6 +395,11 @@ export class CallController {
       }
       if (await this.joinVoiceViaApp(channelId, epoch, note)) return;
       if (epoch !== this.voiceEpoch) return;
+      // Others are on the voice server, so it's up and only *I* can't reach it. Peer-to-peer would put
+      // me in a separate group nobody else hears, so keep retrying the voice server instead.
+      if ((this.snap.voiceRooms[channelId] ?? []).some((m) => m.via === 'app' || m.via === 'sip')) {
+        return this.retryVoiceServer(channelId, epoch);
+      }
       note = 'The voice server is unreachable, so you are connected peer-to-peer with other app users.';
     }
     if (pref === 'sip-only' && this.bridge.bridge) {
@@ -484,6 +489,20 @@ export class CallController {
       await room?.disconnect().catch(() => {});
       return false;
     }
+  }
+
+  private async retryVoiceServer(channelId: string, epoch: number, attempt = 1): Promise<void> {
+    this.set({
+      voice: {
+        ...this.snap.voice!,
+        via: 'connecting',
+        note: "Can't reach the voice server from this device, but others are connected to it. Retrying… (check this device's network or the server's voice address)",
+      },
+    });
+    await new Promise((r) => setTimeout(r, Math.min(30_000, 3_000 * attempt)));
+    if (epoch !== this.voiceEpoch) return;
+    if (await this.joinVoiceViaApp(channelId, epoch)) return;
+    if (epoch === this.voiceEpoch) return this.retryVoiceServer(channelId, epoch, attempt + 1);
   }
 
   private async joinVoiceMesh(channelId: string, epoch: number, note?: string) {

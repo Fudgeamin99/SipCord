@@ -1,6 +1,6 @@
 {
   "name": "@app/desktop",
-  "version": "0.1.8",
+  "version": "0.1.9",
   "private": true,
   "main": "dist/main.cjs",
   "description": "SipCord desktop app (Electron shell around the web app)",
