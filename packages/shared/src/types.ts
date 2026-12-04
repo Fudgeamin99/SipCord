@@ -44,9 +44,46 @@ export interface Message {
   createdAt: string;
 }
 
+export type MemberRole = 'owner' | 'admin' | 'member';
+
+export interface ServerMember extends PublicUser {
+  role: MemberRole;
+}
+
 export interface ServerDetail extends ServerSummary {
   channels: Channel[];
-  members: PublicUser[];
+  members: ServerMember[];
+}
+
+/**
+ * SIP login handover. The SipCord server only introduces the admin's and member's
+ * apps and relays WebRTC signaling; the SIP details travel over an encrypted
+ * peer-to-peer data channel and never pass through or get stored on the server.
+ */
+export interface ProvisionRequest {
+  provisionId: string;
+  serverId: ID;
+  serverName: string;
+  from: PublicUser;
+}
+
+export interface ProvisionSignal {
+  provisionId: string;
+  description?: RTCSessionDescriptionInit;
+  candidate?: RTCIceCandidateInit;
+}
+
+/** The only message type sent over the provisioning data channel */
+export interface SipLoginPayload {
+  type: 'sip-login';
+  serverId: ID;
+  account: {
+    wsServer: string;
+    sipUri: string;
+    authUser: string;
+    password: string;
+    displayName: string;
+  };
 }
 
 /** WebRTC signaling payloads, relayed by the server between app users. */
@@ -72,7 +109,12 @@ export interface ServerToClientEvents {
   'presence:snapshot': (p: { online: ID[] }) => void;
   'typing': (p: { channelId: ID; user: PublicUser }) => void;
   'channel:created': (c: Channel) => void;
-  'member:joined': (p: { serverId: ID; user: PublicUser }) => void;
+  'member:joined': (p: { serverId: ID; user: ServerMember }) => void;
+  'member:role': (p: { serverId: ID; userId: ID; role: MemberRole }) => void;
+  'prov:request': (r: ProvisionRequest) => void;
+  'prov:signal': (s: ProvisionSignal) => void;
+  'prov:cancelled': (p: { provisionId: string }) => void;
+  'prov:wipe': (p: { serverId: ID }) => void;
   'call:incoming': (c: CallInvite) => void;
   'call:accepted': (p: { callId: string; by: ID }) => void;
   'call:declined': (p: { callId: string; by: ID }) => void;
@@ -95,6 +137,13 @@ export interface ClientToServerEvents {
   'rtc:signal': (s: Omit<SignalPayload, 'from'>) => void;
   'voice:join': (channelId: ID, ack: (r: { ok: boolean; users?: PublicUser[]; error?: string }) => void) => void;
   'voice:leave': (channelId: ID) => void;
+  'prov:start': (p: { serverId: ID; to: ID }, ack: (r: { ok: boolean; provisionId?: string; error?: string }) => void) => void;
+  'prov:signal': (s: ProvisionSignal) => void;
+  'prov:finish': (p: { provisionId: string }) => void;
+  'prov:revoke': (p: { serverId: ID; to: ID }, ack: (r: { ok: boolean; delivered?: boolean; error?: string }) => void) => void;
+  'prov:wiped': (p: { serverId: ID }) => void;
+  /** Ask for any deletes that were queued while offline */
+  'prov:pending': () => void;
 }
 
 export interface IceServerConfig {

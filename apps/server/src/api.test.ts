@@ -133,4 +133,55 @@ describe('SipCord API', () => {
     expect(statuses.slice(0, 5).every((s) => s === 401)).toBe(true);
     expect(statuses.at(-1)).toBe(429);
   });
+
+  it('lets only the owner make admins', async () => {
+    const detail = (await api(`/api/servers/${server.id}`, { token: alice.token })).body.server;
+    expect(detail.members.find((m: any) => m.id === alice.user.id).role).toBe('owner');
+    expect((await api(`/api/servers/${server.id}/members/${alice.user.id}`, { method: 'PATCH', token: bob.token, body: { role: 'member' } })).status).toBe(403);
+    expect((await api(`/api/servers/${server.id}/members/${alice.user.id}`, { method: 'PATCH', token: alice.token, body: { role: 'member' } })).status).toBe(400);
+    const sb = await socketFor(bob.token);
+    const roleEvt = next<any>(sb, 'member:role');
+    expect((await api(`/api/servers/${server.id}/members/${bob.user.id}`, { method: 'PATCH', token: alice.token, body: { role: 'admin' } })).status).toBe(200);
+    expect((await roleEvt).role).toBe('admin');
+    await api(`/api/servers/${server.id}/members/${bob.user.id}`, { method: 'PATCH', token: alice.token, body: { role: 'member' } });
+  });
+
+  it('hands over a SIP login peer-to-peer: the server only relays signaling', async () => {
+    const [sa, sb] = [await socketFor(alice.token), await socketFor(bob.token)];
+    // Bob is not an admin
+    expect((await sb.emitWithAck('prov:start', { serverId: server.id, to: alice.user.id })).ok).toBe(false);
+    const req = next<any>(sb, 'prov:request');
+    const start = await sa.emitWithAck('prov:start', { serverId: server.id, to: bob.user.id });
+    expect(start.ok).toBe(true);
+    const r = await req;
+    expect(r).toMatchObject({ provisionId: start.provisionId, serverId: server.id, serverName: 'Game Squad' });
+    expect(r.from.id).toBe(alice.user.id);
+    const toBob = next<any>(sb, 'prov:signal');
+    sa.emit('prov:signal', { provisionId: start.provisionId, description: { type: 'offer', sdp: 'v=0' } });
+    expect((await toBob).description.type).toBe('offer');
+    const toAlice = next<any>(sa, 'prov:signal');
+    sb.emit('prov:signal', { provisionId: start.provisionId, description: { type: 'answer', sdp: 'v=0' } });
+    expect((await toAlice).description.type).toBe('answer');
+    // Nothing about SIP is stored
+    const tables = await db.$queryRawUnsafe<any[]>(`SELECT column_name FROM information_schema.columns WHERE table_schema='public' AND column_name ILIKE '%password%'`);
+    expect(tables.map((t) => t.column_name)).toEqual(['passwordHash']);
+  });
+
+  it('queues a SIP login delete for an offline member and delivers it on connect', async () => {
+    const sa = await socketFor(alice.token);
+    sockets.filter((s) => (s as any).auth?.token === bob.token).forEach((s) => s.close());
+    await new Promise((r) => setTimeout(r, 200));
+    const res = await sa.emitWithAck('prov:revoke', { serverId: server.id, to: bob.user.id });
+    expect(res).toMatchObject({ ok: true, delivered: false });
+    const sb = connect(base, { auth: { token: bob.token }, transports: ['websocket'] });
+    sockets.push(sb);
+    await new Promise<void>((r) => sb.on('connect', () => r()));
+    const wipeP = next<any>(sb, 'prov:wipe');
+    sb.emit('prov:pending');
+    const wipe = await wipeP;
+    expect(wipe.serverId).toBe(server.id);
+    sb.emit('prov:wiped', { serverId: server.id });
+    await new Promise((r) => setTimeout(r, 200));
+    expect(await db.pendingSipWipe.count({ where: { userId: bob.user.id } })).toBe(0);
+  });
 });

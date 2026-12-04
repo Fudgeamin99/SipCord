@@ -59,7 +59,7 @@ export function VoiceView({ data, channel, voice, rooms }: { data: AppData; chan
       ) : (
         <div className="empty">
           <p>{users.length ? 'Hop in, anyone can join or leave at any time.' : 'Nobody is here yet.'}</p>
-          <button className="primary" onClick={() => calls.joinVoice(channel.id)}>Join voice</button>
+          <button className="primary" onClick={() => calls.joinVoice(channel.id, channel.serverId)}>Join voice</button>
         </div>
       )}
     </section>

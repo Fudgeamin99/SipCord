@@ -1,9 +1,9 @@
 import crypto from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import type { Channel, ServerDetail, ServerSummary } from '@app/shared';
+import type { Channel, ServerDetail, ServerMember, ServerSummary } from '@app/shared';
 import { DUMMY_HASH, checkPassword, hashPassword, requireUser, signToken } from './auth';
-import { channelForUser, isMember, sharesSpace } from './access';
+import { channelForUser, isMember, roleIn, sharesSpace } from './access';
 import { db } from './db';
 import { toChannel, toMessage, toPublicUser } from './mappers';
 import { iceServersFor } from './turn';
@@ -49,7 +49,7 @@ async function serverDetail(serverId: string): Promise<ServerDetail | null> {
   return {
     ...serverSummary(s),
     channels: s.channels.map((c) => toChannel(c)),
-    members: s.members.map((m) => toPublicUser(m.user)),
+    members: s.members.map((m) => ({ ...toPublicUser(m.user), role: m.role as ServerMember['role'] })),
   };
 }
 
@@ -190,6 +190,24 @@ export function registerRoutes(app: FastifyInstance, rt: Realtime) {
       return { channel };
     });
 
+    // Only the person who created the server can make or remove admins.
+    auth.patch<{ Params: { id: string; userId: string } }>('/api/servers/:id/members/:userId', async (req, reply) => {
+      const body = z.object({ role: z.enum(['admin', 'member']) }).safeParse(req.body);
+      if (!body.success) return reply.code(400).send({ error: 'Role must be admin or member.' });
+      if ((await roleIn(req.userId, req.params.id)) !== 'owner') {
+        return reply.code(403).send({ error: 'Only the server owner can change admins.' });
+      }
+      const target = await roleIn(req.params.userId, req.params.id);
+      if (!target) return reply.code(404).send({ error: 'They are not in this server.' });
+      if (target === 'owner') return reply.code(400).send({ error: "The owner's role cannot be changed." });
+      await db.member.update({
+        where: { userId_serverId: { userId: req.params.userId, serverId: req.params.id } },
+        data: { role: body.data.role },
+      });
+      rt.toServer(req.params.id, 'member:role', { serverId: req.params.id, userId: req.params.userId, role: body.data.role });
+      return { ok: true };
+    });
+
     // ---- Invites -------------------------------------------------------------
     auth.get<{ Params: { code: string } }>('/api/invites/:code', { config: { rateLimit: { max: 30, timeWindow: '10 minutes' } } }, async (req, reply) => {
       const server = await db.server.findUnique({
@@ -207,7 +225,7 @@ export function registerRoutes(app: FastifyInstance, rt: Realtime) {
       if (!already) {
         await db.member.create({ data: { userId: req.userId, serverId: server.id } });
         const user = await db.user.findUniqueOrThrow({ where: { id: req.userId } });
-        rt.toServer(server.id, 'member:joined', { serverId: server.id, user: toPublicUser(user) });
+        rt.toServer(server.id, 'member:joined', { serverId: server.id, user: { ...toPublicUser(user), role: 'member' } });
         rt.joinServerRoom(req.userId, server.id);
       }
       return { server: await serverDetail(server.id) };

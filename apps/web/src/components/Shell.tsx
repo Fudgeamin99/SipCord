@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { Channel, Message, PublicUser, ServerDetail, ServerSummary } from '@app/shared';
+import type { Channel, Message, PublicUser, ServerDetail, ServerMember, ServerSummary } from '@app/shared';
 import { api, getToken } from '../lib/api';
 import { openSocket, type AppSocket } from '../lib/socket';
 import { CallController } from '../calling/controller';
+import { attachProvisionReceiver } from '../calling/provision';
 import { useCalls } from '../calling/useCalls';
 import { ServerRail } from './ServerRail';
 import { ChannelSidebar, DmSidebar } from './Sidebars';
@@ -58,6 +59,10 @@ export function Shell({ me, onMeChange, onSignOut }: { me: PublicUser; onMeChang
   // Initial load
   useEffect(() => {
     if (socket.disconnected) socket.connect(); // React dev mode mounts twice; reopen after the first cleanup
+    const detachProvision = attachProvisionReceiver(socket, calls, () => calls.ice);
+    const askPending = () => socket.emit('prov:pending');
+    socket.on('connect', askPending);
+    if (socket.connected) askPending();
     (async () => {
       const [s, d, ice, voiceCfg] = await Promise.all([
         api<{ servers: ServerSummary[] }>('/api/servers'),
@@ -70,6 +75,7 @@ export function Shell({ me, onMeChange, onSignOut }: { me: PublicUser; onMeChang
       setDms(d.dms);
       calls.setIceServers(ice.iceServers);
       calls.connectSip().catch(() => {});
+      calls.connectAssignedSip().catch(() => {});
       if (s.servers[0]) {
         const detail = await loadServer(s.servers[0].id);
         const first = detail.channels.find((c) => c.kind === 'text');
@@ -77,6 +83,8 @@ export function Shell({ me, onMeChange, onSignOut }: { me: PublicUser; onMeChang
       }
     })().catch(() => {});
     return () => {
+      detachProvision();
+      socket.off('connect', askPending);
       calls.dispose();
       socket.close();
     };
@@ -121,7 +129,10 @@ export function Shell({ me, onMeChange, onSignOut }: { me: PublicUser; onMeChang
     on('channel:created', (c: Channel) =>
       setDetails((d) => (c.serverId && d[c.serverId] ? { ...d, [c.serverId]: { ...d[c.serverId], channels: [...d[c.serverId].channels, c] } } : d)),
     );
-    on('member:joined', ({ serverId, user }: { serverId: string; user: PublicUser }) =>
+    on('member:role', ({ serverId, userId, role }: { serverId: string; userId: string; role: ServerMember['role'] }) =>
+      setDetails((d) => (d[serverId] ? { ...d, [serverId]: { ...d[serverId], members: d[serverId].members.map((m) => (m.id === userId ? { ...m, role } : m)) } } : d)),
+    );
+    on('member:joined', ({ serverId, user }: { serverId: string; user: ServerMember }) =>
       setDetails((d) => (d[serverId] && !d[serverId].members.some((m) => m.id === user.id) ? { ...d, [serverId]: { ...d[serverId], members: [...d[serverId].members, user] } } : d)),
     );
     if (socket.connected) setConnected(true);
@@ -174,7 +185,7 @@ export function Shell({ me, onMeChange, onSignOut }: { me: PublicUser; onMeChang
             voiceRooms={callState.voiceRooms}
             onSelect={(c) => {
               setView({ ...view, channelId: c.id });
-              if (c.kind === 'voice') void calls.joinVoice(c.id);
+              if (c.kind === 'voice') void calls.joinVoice(c.id, c.serverId);
             }}
             onChannelAdded={() => loadServer(server.id)}
           />
@@ -185,6 +196,12 @@ export function Shell({ me, onMeChange, onSignOut }: { me: PublicUser; onMeChang
       </aside>
       <main className="main">
         {!connected && <div className="banner warn" role="status">Reconnecting to SipCord…</div>}
+        {callState.notice && (
+          <div className="banner info-row" role="status">
+            {callState.notice}
+            <button className="link" onClick={() => calls.notify(null)}>Dismiss</button>
+          </div>
+        )}
         {callState.error && (
           <div className="banner error" role="alert">
             {callState.error}
@@ -210,7 +227,7 @@ export function Shell({ me, onMeChange, onSignOut }: { me: PublicUser; onMeChang
         )}
       </main>
       {server && view.kind === 'server' && channel?.kind === 'text' && (
-        <MemberList data={data} members={server.members} onMessage={openDmWith} voiceRooms={callState.voiceRooms} />
+        <MemberList data={data} server={server} onMessage={openDmWith} voiceRooms={callState.voiceRooms} />
       )}
 
       {modal === 'add-server' && (
@@ -225,7 +242,7 @@ export function Shell({ me, onMeChange, onSignOut }: { me: PublicUser; onMeChang
         />
       )}
       {modal === 'settings' && (
-        <SettingsModal data={data} sip={callState.sip} onClose={() => setModal(null)} onMeChange={onMeChange} onSignOut={onSignOut} />
+        <SettingsModal data={data} sip={callState.sip} assignedSip={callState.assignedSip} onClose={() => setModal(null)} onMeChange={onMeChange} onSignOut={onSignOut} />
       )}
       {modal === 'dialer' && <DialerModal data={data} sip={callState.sip} onClose={() => setModal(null)} onOpenSettings={() => setModal('settings')} />}
       <CallOverlay data={data} call={callState.call} incoming={callState.incoming} />

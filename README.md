@@ -18,6 +18,18 @@ Voice channel failover, per user: **SBC/PBX → app (same room) → peer-to-peer
 
 "How calls connect" in Settings lets each user choose *SIP first* (default), *SIP only* or *direct only*. The decision logic is in `packages/shared/src/routing.ts` and is unit-tested.
 
+## Group admins and assigned SIP logins
+
+Everyone uses the same app. Whoever creates a server is its **owner**; the owner can make other members **admins**.
+
+Admins can give a member a SIP login (Members list → ⋯ → Manage):
+
+- **Assign or renew:** the admin types the details and they go **straight from the admin's app to the member's app** over an encrypted WebRTC data channel (DTLS). The SipCord server only checks permissions and passes connection setup messages; it **never receives, relays or stores SIP details**, not even encrypted. The admin's app keeps no copy. Both people must be online.
+- On the member's device the login is stored encrypted and the password is never shown. It is used for that server's voice channels (a member's own SIP account in Settings stays separate).
+- **Remove:** the server tells the member's app to delete the login. The signal carries no SIP data; if the member is offline it waits (as "user X, server Y") until their app next connects. For a guaranteed cut-off, also change or disable the login on your PBX/SBC, because a tampered app could ignore the delete.
+
+The SipCord database has no SIP credentials anywhere. The only SIP-related value it can hold is a SIP *address* a user chooses to show on their own profile (off by default).
+
 ## Run it locally
 
 ```bash

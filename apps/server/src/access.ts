@@ -39,3 +39,12 @@ export async function contactIds(userId: string): Promise<Set<string>> {
 export async function sharesSpace(a: string, b: string): Promise<boolean> {
   return (await contactIds(a)).has(b);
 }
+
+export type Role = 'owner' | 'admin' | 'member';
+
+export async function roleIn(userId: string, serverId: string): Promise<Role | null> {
+  const m = await db.member.findUnique({ where: { userId_serverId: { userId, serverId } }, select: { role: true } });
+  return (m?.role as Role) ?? null;
+}
+
+export const isAdminRole = (r: Role | null) => r === 'owner' || r === 'admin';

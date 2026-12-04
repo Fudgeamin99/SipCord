@@ -36,6 +36,7 @@ model Server {
 model Member {
   userId   String
   serverId String
+  /// owner (created the server) | admin | member
   role     String   @default("member")
   joinedAt DateTime @default(now())
   user     User     @relation(fields: [userId], references: [id], onDelete: Cascade)
@@ -82,4 +83,14 @@ model Message {
   author    User     @relation(fields: [authorId], references: [id], onDelete: Cascade)
 
   @@index([channelId, createdAt])
+}
+
+/// "Delete the SIP login this server's admins gave you" — waiting for the member's app to come online.
+/// Holds no SIP data at all: only who, which server, and when.
+model PendingSipWipe {
+  userId    String
+  serverId  String
+  createdAt DateTime @default(now())
+
+  @@id([userId, serverId])
 }

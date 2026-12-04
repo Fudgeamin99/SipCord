@@ -1,7 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import type { PublicUser, RoutingPreference } from '@app/shared';
 import { api } from '../lib/api';
-import { defaultSip, isSecureSipServer, loadCallSettings, loadSip, saveCallSettings, saveSip, type CallSettings, type SipAccount } from '../lib/settings';
+import { defaultSip, isSecureSipServer, listAssigned, wipeAssigned, loadCallSettings, loadSip, saveCallSettings, saveSip, type CallSettings, type SipAccount } from '../lib/settings';
 import type { SipStatus } from '../calling/sip';
 import type { AppData } from './Shell';
 import { Modal } from './Modal';
@@ -13,7 +13,7 @@ const ROUTES: { value: RoutingPreference; title: string; body: string }[] = [
   { value: 'direct-only', title: 'Direct only', body: 'Skip SIP. Calls go directly between SipCord users.' },
 ];
 
-export function SettingsModal(props: { data: AppData; sip: SipStatus; onClose: () => void; onMeChange: (u: PublicUser) => void; onSignOut: () => void }) {
+export function SettingsModal(props: { data: AppData; sip: SipStatus; assignedSip: Record<string, SipStatus>; onClose: () => void; onMeChange: (u: PublicUser) => void; onSignOut: () => void }) {
   const { me, calls } = props.data;
   const [tab, setTab] = useState<'calling' | 'profile'>('calling');
   const [sip, setSip] = useState<SipAccount>(defaultSip);
@@ -95,6 +95,8 @@ export function SettingsModal(props: { data: AppData; sip: SipStatus; onClose: (
                 {error && <p className="error" role="alert">{error}</p>}
               </form>
 
+              <AssignedLogins data={props.data} statuses={props.assignedSip} />
+
               <section className="stack">
                 <h3>How calls connect</h3>
                 {ROUTES.map((r) => (
@@ -124,5 +126,40 @@ export function SettingsModal(props: { data: AppData; sip: SipStatus; onClose: (
         </div>
       </div>
     </Modal>
+  );
+}
+
+function AssignedLogins({ data, statuses }: { data: AppData; statuses: Record<string, SipStatus> }) {
+  const [list, setList] = useState(listAssigned());
+  const entries = Object.entries(list);
+  if (!entries.length) return null;
+  return (
+    <section className="stack">
+      <h3>SIP logins from server admins</h3>
+      <p className="muted">Used for that server's voice channels. Stored encrypted on this device only. The password is never shown.</p>
+      {entries.map(([serverId, a]) => {
+        const st = sipLabel(statuses[serverId] ?? { state: 'off' });
+        return (
+          <div key={serverId} className="card row">
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <strong>{a.serverName}</strong> · {a.sipUri}
+              <br />
+              <small className="muted">From {a.assignedBy} · password hidden · </small>
+              <small className={st.cls}>● {st.text}</small>
+            </div>
+            <button
+              className="btn"
+              onClick={async () => {
+                wipeAssigned(serverId);
+                await data.calls.connectAssignedSip(serverId);
+                setList(listAssigned());
+              }}
+            >
+              Remove from this device
+            </button>
+          </div>
+        );
+      })}
+    </section>
   );
 }

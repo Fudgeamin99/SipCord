@@ -31,7 +31,7 @@ const SIP_KEY = 'sipcord.sipAccount';
 const CALL_KEY = 'sipcord.callSettings';
 
 export const defaultSip: SipAccount = {
-  enabled: false, wsServer: '', sipUri: '', authUser: '', password: '', displayName: '', publishOnProfile: true,
+  enabled: false, wsServer: '', sipUri: '', authUser: '', password: '', displayName: '', publishOnProfile: false,
 };
 export const defaultCall: CallSettings = {
   routing: 'sip-first', forceRelay: false, noiseSuppression: true, echoCancellation: true,
@@ -69,3 +69,57 @@ export function isSecureSipServer(url: string) {
 }
 export const loadCallSettings = () => load(CALL_KEY, defaultCall);
 export const saveCallSettings = (s: CallSettings) => localStorage.setItem(CALL_KEY, JSON.stringify(s));
+
+// ---- SIP logins assigned by server admins ------------------------------------------
+// Received peer-to-peer from an admin's app. Stored only on this device, password
+// encrypted, and never shown in the UI. The SipCord server never has a copy.
+
+export interface AssignedSip {
+  wsServer: string;
+  sipUri: string;
+  authUser: string;
+  password: string;
+  displayName: string;
+  serverName: string;
+  assignedBy: string;
+  assignedAt: string;
+}
+
+const ASSIGNED_KEY = 'sipcord.assignedSip';
+type StoredAssigned = Omit<AssignedSip, 'password'> & { passwordEnc: string };
+
+function readAssigned(): Record<string, StoredAssigned> {
+  try {
+    return JSON.parse(localStorage.getItem(ASSIGNED_KEY) ?? '{}');
+  } catch {
+    return {};
+  }
+}
+
+export async function loadAssigned(): Promise<Record<string, AssignedSip>> {
+  const out: Record<string, AssignedSip> = {};
+  for (const [serverId, { passwordEnc, ...rest }] of Object.entries(readAssigned())) {
+    out[serverId] = { ...rest, password: await decryptSecret(passwordEnc) };
+  }
+  return out;
+}
+
+/** What the UI may show about assigned logins: never the password. */
+export function listAssigned(): Record<string, Omit<AssignedSip, 'password'>> {
+  const out: Record<string, Omit<AssignedSip, 'password'>> = {};
+  for (const [serverId, { passwordEnc: _p, ...rest }] of Object.entries(readAssigned())) out[serverId] = rest;
+  return out;
+}
+
+export async function saveAssigned(serverId: string, a: AssignedSip) {
+  const { password, ...rest } = a;
+  const all = readAssigned();
+  all[serverId] = { ...rest, passwordEnc: await encryptSecret(password) };
+  localStorage.setItem(ASSIGNED_KEY, JSON.stringify(all));
+}
+
+export function wipeAssigned(serverId: string) {
+  const all = readAssigned();
+  delete all[serverId];
+  localStorage.setItem(ASSIGNED_KEY, JSON.stringify(all));
+}
