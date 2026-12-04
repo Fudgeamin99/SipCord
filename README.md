@@ -186,6 +186,17 @@ volumes:
   caddydata:
 ```
 
+## Deploy on a NAS (UGREEN, Synology, QNAP, Unraid)
+
+NAS Docker screens usually let you paste one compose file, with no `.env` file and no build step. Use [`deploy/docker-compose.nas.yml`](deploy/docker-compose.nas.yml) for that. It pulls ready-made images, so nothing is built on the NAS.
+
+1. Open the file and change the **five values under `SETTINGS`** at the top: your domain, your email, and four long random secrets (letters and numbers only). Nothing else needs editing.
+2. Paste it into your NAS's Docker "Create project" screen (or save it as `docker-compose.yml` in the project folder) and start it.
+3. On your router, forward to the NAS: TCP 80, 443, 7881; TCP+UDP 3478, 5060; UDP 49160–49200, 50000–50200, 10000–10200.
+4. Point `chat.<domain>`, `voice.chat.<domain>` and `voice-sip.chat.<domain>` at your home IP.
+
+If the NAS already uses ports 80/443 for its own web page, change `80:80` to `8080:80` and `443:443` to `8443:443` under `web`, and forward router ports 80 → 8080 and 443 → 8443. The images are built for x86-64 NAS models (Intel/AMD).
+
 ## Server control panel
 
 The people whose emails are in `OPERATOR_EMAILS` get a control panel inside the normal app. It's not a separate app. It shows:
