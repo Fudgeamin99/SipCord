@@ -1,0 +1,169 @@
+# SipCord for a NAS (UGREEN, Synology, QNAP, Unraid...) or any Docker "paste a compose file" screen.
+# No .env file and no build step: it pulls ready-made images.
+#
+# 1. Change the five values in SETTINGS below. Nothing else needs editing.
+# 2. Make each secret long and random, e.g. from a password manager (letters and numbers only).
+# 3. On your router, forward these ports to the NAS:
+#      TCP 80, 443, 7881   UDP 50000-50200   TCP+UDP 3478   UDP 49160-49200
+#      and for SIP voice:  TCP+UDP 5060      UDP 10000-10200
+# 4. Point chat.<domain>, voice.chat.<domain> and voice-sip.chat.<domain> at your home IP (DNS A records).
+#
+# If the NAS already uses ports 80/443 for its own web page, change "80:80" to "8080:80" and
+# "443:443" to "8443:443" under "web", and forward router ports 80 -> 8080 and 443 -> 8443.
+
+x-settings:
+  domain: &domain "chat.example.com"            # your domain
+  operator: &operator "you@example.com"         # your email: this account gets the server control panel
+  db_password: &db_password "CHANGE-ME-database-password-1"
+  jwt_secret: &jwt_secret "CHANGE-ME-at-least-32-random-letters-and-numbers-2"
+  turn_secret: &turn_secret "CHANGE-ME-at-least-32-random-letters-and-numbers-3"
+  voice_secret: &voice_secret "CHANGE-ME-at-least-32-random-letters-and-numbers-4"
+
+# ---------------------------------------------------------------------------------------------
+# Nothing below needs changing.
+
+services:
+  # Writes the voice server and call relay settings from the values above, then exits.
+  setup:
+    image: alpine:3.20
+    restart: "no"
+    environment:
+      DOMAIN: *domain
+      TURN_SECRET: *turn_secret
+      VOICE_SECRET: *voice_secret
+    volumes: [config:/cfg]
+    command:
+      - sh
+      - -c
+      - |
+        set -e
+        cat > /cfg/livekit.yaml <<EOF
+        port: 7880
+        bind_addresses: ["0.0.0.0"]
+        keys:
+          sipcord: "$${VOICE_SECRET}"
+        rtc:
+          tcp_port: 7881
+          port_range_start: 50000
+          port_range_end: 50200
+          use_external_ip: true
+        redis:
+          address: 127.0.0.1:6379
+        webhook:
+          api_key: sipcord
+          urls: [http://127.0.0.1:4000/api/livekit/webhook]
+        room:
+          empty_timeout: 60
+          max_participants: 100
+        EOF
+        cat > /cfg/sip.yaml <<EOF
+        api_key: sipcord
+        api_secret: "$${VOICE_SECRET}"
+        ws_url: ws://127.0.0.1:7880
+        redis:
+          address: 127.0.0.1:6379
+        sip_port: 5060
+        rtp_port: 10000-10200
+        use_external_ip: true
+        EOF
+        cat > /cfg/turnserver.conf <<EOF
+        listening-port=3478
+        fingerprint
+        use-auth-secret
+        static-auth-secret=$${TURN_SECRET}
+        realm=$${DOMAIN}
+        min-port=49160
+        max-port=49200
+        no-cli
+        no-multicast-peers
+        denied-peer-ip=0.0.0.0-0.255.255.255
+        denied-peer-ip=10.0.0.0-10.255.255.255
+        denied-peer-ip=100.64.0.0-100.127.255.255
+        denied-peer-ip=127.0.0.0-127.255.255.255
+        denied-peer-ip=169.254.0.0-169.254.255.255
+        denied-peer-ip=172.16.0.0-172.31.255.255
+        denied-peer-ip=192.168.0.0-192.168.255.255
+        denied-peer-ip=::1
+        denied-peer-ip=fc00::-fdff:ffff:ffff:ffff:ffff:ffff:ffff:ffff
+        denied-peer-ip=fe80::-febf:ffff:ffff:ffff:ffff:ffff:ffff:ffff
+        user-quota=12
+        total-quota=1200
+        EOF
+        chmod 644 /cfg/*
+        echo "SipCord settings written."
+
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: sipcord
+      POSTGRES_PASSWORD: *db_password
+      POSTGRES_DB: sipcord
+    volumes: [dbdata:/var/lib/postgresql/data]
+
+  server:
+    image: ghcr.io/fudgeamin99/sipcord-server:latest
+    restart: unless-stopped
+    depends_on: [db]
+    environment:
+      SIPCORD_DOMAIN: *domain
+      OPERATOR_EMAILS: *operator
+      DB_PASSWORD: *db_password
+      JWT_SECRET: *jwt_secret
+      TURN_SECRET: *turn_secret
+      LIVEKIT_API_KEY: sipcord
+      LIVEKIT_API_SECRET: *voice_secret
+      TRUST_PROXY: "true"
+    # Only reachable from the NAS itself (for the voice server's webhooks).
+    ports: ["127.0.0.1:4000:4000"]
+
+  web:
+    image: ghcr.io/fudgeamin99/sipcord-web:latest
+    restart: unless-stopped
+    depends_on: [server]
+    environment:
+      SIPCORD_DOMAIN: *domain
+    ports: ["80:80", "443:443"]
+    volumes: [caddydata:/data]
+    extra_hosts: ["host.docker.internal:host-gateway"]
+
+  turn:
+    image: coturn/coturn:4.6
+    restart: unless-stopped
+    network_mode: host
+    depends_on:
+      setup: { condition: service_completed_successfully }
+    command: ["-c", "/cfg/turnserver.conf"]
+    volumes: [config:/cfg:ro]
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    network_mode: host
+    command: ["redis-server", "--bind", "127.0.0.1", "--protected-mode", "yes"]
+
+  livekit:
+    image: livekit/livekit-server:v1.9
+    restart: unless-stopped
+    network_mode: host
+    depends_on:
+      redis: { condition: service_started }
+      setup: { condition: service_completed_successfully }
+    command: ["--config", "/cfg/livekit.yaml"]
+    volumes: [config:/cfg:ro]
+
+  livekit-sip:
+    image: livekit/sip:latest
+    restart: unless-stopped
+    network_mode: host
+    depends_on:
+      livekit: { condition: service_started }
+      setup: { condition: service_completed_successfully }
+    environment:
+      SIP_CONFIG_FILE: /cfg/sip.yaml
+    volumes: [config:/cfg:ro]
+
+volumes:
+  config:
+  dbdata:
+  caddydata:
