@@ -48,6 +48,8 @@ export type MemberRole = 'owner' | 'admin' | 'member';
 
 export interface ServerMember extends PublicUser {
   role: MemberRole;
+  /** Name shown in this group instead of displayName */
+  nickname?: string | null;
 }
 
 export interface ServerDetail extends ServerSummary {
@@ -114,6 +116,7 @@ export interface ServerToClientEvents {
   'member:joined': (p: { serverId: ID; user: ServerMember }) => void;
   'member:role': (p: { serverId: ID; userId: ID; role: MemberRole }) => void;
   'member:left': (p: { serverId: ID; userId: ID }) => void;
+  'member:nickname': (p: { serverId: ID; userId: ID; nickname: string | null }) => void;
   'server:updated': (s: ServerSummary) => void;
   'prov:request': (r: ProvisionRequest) => void;
   'prov:signal': (s: ProvisionSignal) => void;

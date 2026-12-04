@@ -42,6 +42,8 @@ model Member {
   serverId String
   /// owner (created the server) | admin | member
   role     String   @default("member")
+  /// Name shown in this group instead of the display name (optional)
+  nickname String?
   joinedAt DateTime @default(now())
   user     User     @relation(fields: [userId], references: [id], onDelete: Cascade)
   server   Server   @relation(fields: [serverId], references: [id], onDelete: Cascade)

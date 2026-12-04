@@ -16,8 +16,8 @@ import { AddServerModal } from './AddServerModal';
 import { SettingsModal } from './SettingsModal';
 import { CallOverlay, DialerModal } from './CallOverlay';
 import { UpdateBanner } from './UpdateBanner';
-import { ContextMenu, GroupSettingsModal, type MenuItem } from './Menus';
-import { loadMuted, saveMuted } from '../lib/settings';
+import { ContextMenu, GroupSettingsModal, NicknameModal, type MenuItem } from './Menus';
+import { isMutedNow, loadChatPrefs, saveChatPrefs, type ChatPrefs } from '../lib/settings';
 import { wipeAssigned } from '../lib/settings';
 
 export type View =
@@ -48,7 +48,16 @@ export function Shell({ me, isOperator, onMeChange, onSignOut }: { me: PublicUse
   const [connected, setConnected] = useState(false);
   const [menu, setMenu] = useState<{ title: string; items: (MenuItem | null)[]; x: number; y: number } | null>(null);
   const [unread, setUnread] = useState<Set<string>>(new Set());
-  const [muted, setMutedPrefs] = useState(loadMuted);
+  const [prefs, setPrefsState] = useState<ChatPrefs>(loadChatPrefs);
+  const prefsRef = useRef(prefs);
+  prefsRef.current = prefs;
+  const [nicknameFor, setNicknameFor] = useState<string | null>(null);
+  // Re-check timed mutes once a minute.
+  const [, setTick] = useState(0);
+  useEffect(() => {
+    const t = setInterval(() => setTick((n) => n + 1), 60_000);
+    return () => clearInterval(t);
+  }, []);
   const [groupSettings, setGroupSettings] = useState<string | null>(null);
   const viewRef = useRef(view);
   viewRef.current = view;
@@ -149,6 +158,26 @@ export function Shell({ me, isOperator, onMeChange, onSignOut }: { me: PublicUse
     return () => window.removeEventListener('hashchange', go);
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // Desktop notification for a new message while SipCord isn't focused (respects mute and the group's setting).
+  const notifyMessage = (m: Message) => {
+    if (document.hasFocus() || !('Notification' in window) || Notification.permission !== 'granted') return;
+    const p = prefsRef.current;
+    const group = Object.values(detailsRef.current).find((d) => d.channels.some((c) => c.id === m.channelId));
+    if (group && (isMutedNow(p, group.id) || isMutedNow(p, m.channelId) || (p.notify[group.id] ?? 'all') === 'nothing')) return;
+    if (!group && isMutedNow(p, m.channelId)) return;
+    const ch = group?.channels.find((c) => c.id === m.channelId);
+    const nick = group?.members.find((x) => x.id === m.author.id)?.nickname;
+    const n = new Notification(group ? `${nick || m.author.displayName} (#${ch?.name}, ${group.name})` : m.author.displayName, {
+      body: m.content.slice(0, 200),
+      tag: m.channelId,
+    });
+    n.onclick = () => {
+      window.focus();
+      setView(group ? { kind: 'server', serverId: group.id, channelId: m.channelId } : { kind: 'dms', channelId: m.channelId });
+      n.close();
+    };
+  };
+
   // Realtime events
   useEffect(() => {
     const subs: [string, (...a: any[]) => void][] = [];
@@ -187,6 +216,7 @@ export function Shell({ me, isOperator, onMeChange, onSignOut }: { me: PublicUse
       const v = viewRef.current;
       if (m.author?.id !== meRef.current.id && !(v.kind !== 'control' && v.channelId === m.channelId && document.hasFocus())) {
         setUnread((u) => (u.has(m.channelId) ? u : new Set(u).add(m.channelId)));
+        notifyMessage(m);
       }
       setMessages((all) => (all[m.channelId] ? { ...all, [m.channelId]: [...all[m.channelId], m] } : all));
       setTyping((t) => {
@@ -223,6 +253,9 @@ export function Shell({ me, isOperator, onMeChange, onSignOut }: { me: PublicUse
     );
     on('member:left', ({ serverId, userId }: { serverId: string; userId: string }) =>
       setDetails((d) => (d[serverId] ? { ...d, [serverId]: { ...d[serverId], members: d[serverId].members.filter((m) => m.id !== userId) } } : d)),
+    );
+    on('member:nickname', ({ serverId, userId, nickname }: { serverId: string; userId: string; nickname: string | null }) =>
+      setDetails((d) => (d[serverId] ? { ...d, [serverId]: { ...d[serverId], members: d[serverId].members.map((m) => (m.id === userId ? { ...m, nickname } : m)) } } : d)),
     );
     on('server:updated', (s: ServerSummary) => {
       setServers((all) => all.map((x) => (x.id === s.id ? s : x)));
@@ -268,10 +301,37 @@ export function Shell({ me, isOperator, onMeChange, onSignOut }: { me: PublicUse
     navigator.clipboard?.writeText(text).catch(() => {});
     calls.notify(note);
   };
-  const toggleMuted = (kind: 'groups' | 'channels', id: string) => {
-    const next = { ...muted, [kind]: muted[kind].includes(id) ? muted[kind].filter((x) => x !== id) : [...muted[kind], id] };
-    setMutedPrefs(next);
-    saveMuted(next);
+  const setPrefs = (p: ChatPrefs) => {
+    setPrefsState(p);
+    saveChatPrefs(p);
+  };
+  const muteFor = (id: string, minutes: number | null) => {
+    const mutedUntil = { ...prefs.mutedUntil };
+    if (minutes === null) delete mutedUntil[id];
+    else mutedUntil[id] = minutes < 0 ? -1 : Date.now() + minutes * 60_000;
+    setPrefs({ ...prefs, mutedUntil });
+  };
+  const mutedHint = (id: string) => {
+    const until = prefs.mutedUntil[id];
+    if (until === -1) return 'Until you turn it back on';
+    return `Until ${new Date(until).toLocaleString(undefined, { weekday: 'short', hour: '2-digit', minute: '2-digit' })}`;
+  };
+  const muteMenu = (id: string, what: string): MenuItem =>
+    isMutedNow(prefs, id)
+      ? { label: `Unmute ${what}`, hint: mutedHint(id), onSelect: () => muteFor(id, null) }
+      : {
+          label: `Mute ${what}`,
+          submenu: [
+            { label: 'For 15 minutes', onSelect: () => muteFor(id, 15) },
+            { label: 'For 1 hour', onSelect: () => muteFor(id, 60) },
+            { label: 'For 8 hours', onSelect: () => muteFor(id, 480) },
+            { label: 'For 24 hours', onSelect: () => muteFor(id, 1440) },
+            { label: 'Until I turn it back on', onSelect: () => muteFor(id, -1) },
+          ],
+        };
+  const setNotify = async (groupId: string, level: 'all' | 'nothing') => {
+    if (level === 'all' && 'Notification' in window && Notification.permission === 'default') await Notification.requestPermission().catch(() => {});
+    setPrefs({ ...prefsRef.current, notify: { ...prefsRef.current.notify, [groupId]: level } });
   };
   const markRead = (ids: string[]) =>
     setUnread((u) => {
@@ -309,6 +369,8 @@ export function Shell({ me, isOperator, onMeChange, onSignOut }: { me: PublicUse
     if (!g) return;
     const owner = g.ownerId === me.id;
     const channelIds = details[serverId]?.channels.map((c) => c.id) ?? [];
+    const notifyLevel = prefs.notify[g.id] ?? 'all';
+    const notifyBlocked = !('Notification' in window) || Notification.permission === 'denied';
     setMenu({
       title: g.name,
       x,
@@ -317,8 +379,24 @@ export function Shell({ me, isOperator, onMeChange, onSignOut }: { me: PublicUse
         { label: 'Mark as read', onSelect: () => markRead(channelIds) },
         null,
         { label: 'Invite people', onSelect: () => copy(`${linkBase}#invite/${g.inviteCode}`, `Invite link for ${g.name} copied. Invite code: ${g.inviteCode}`) },
-        { label: 'Mute group', checked: muted.groups.includes(g.id), onSelect: () => toggleMuted('groups', g.id) },
-        ...(owner ? [{ label: 'Group settings', onSelect: () => setGroupSettings(g.id) }] : []),
+        null,
+        muteMenu(g.id, 'group'),
+        {
+          label: 'Notification settings',
+          hint: notifyLevel === 'all' ? (notifyBlocked ? 'All messages (blocked by the browser)' : 'All messages') : 'Nothing',
+          submenu: [
+            { label: 'All messages', checked: notifyLevel === 'all', onSelect: () => void setNotify(g.id, 'all') },
+            { label: 'Nothing', checked: notifyLevel === 'nothing', onSelect: () => void setNotify(g.id, 'nothing') },
+          ],
+        },
+        {
+          label: 'Hide muted channels',
+          checked: prefs.hideMuted.includes(g.id),
+          onSelect: () => setPrefs({ ...prefs, hideMuted: prefs.hideMuted.includes(g.id) ? prefs.hideMuted.filter((x) => x !== g.id) : [...prefs.hideMuted, g.id] }),
+        },
+        null,
+        ...(owner ? [{ label: 'Group settings', hint: 'Name and invite code', onSelect: () => setGroupSettings(g.id) }] : []),
+        { label: 'Edit group profile', hint: 'Your nickname in this group', onSelect: () => setNicknameFor(g.id) },
         null,
         owner ? { label: 'Delete group', danger: true, onSelect: () => void deleteGroup(g) } : { label: 'Leave group', danger: true, onSelect: () => void leaveGroup(g) },
       ],
@@ -339,7 +417,7 @@ export function Shell({ me, isOperator, onMeChange, onSignOut }: { me: PublicUse
         ? { label: 'Leave voice', onSelect: () => calls.leaveVoice() }
         : { label: 'Join voice', onSelect: () => { setView({ kind: 'server', serverId: g.id, channelId: c.id }); void calls.joinVoice(c.id, g.id); } });
     }
-    items.push(null, { label: 'Mute channel', checked: muted.channels.includes(c.id), onSelect: () => toggleMuted('channels', c.id) });
+    items.push(null, muteMenu(c.id, 'channel'));
     if (owner) {
       items.push(
         null,
@@ -376,8 +454,8 @@ export function Shell({ me, isOperator, onMeChange, onSignOut }: { me: PublicUse
         onDms={() => setView({ kind: 'dms', channelId: dms[0]?.id ?? null })}
         onServer={openServer}
         onServerMenu={openGroupMenu}
-        unread={new Set(servers.filter((g) => !muted.groups.includes(g.id) && details[g.id]?.channels.some((c) => unread.has(c.id) && !muted.channels.includes(c.id))).map((g) => g.id))}
-        muted={new Set(muted.groups)}
+        unread={new Set(servers.filter((g) => !isMutedNow(prefs, g.id) && details[g.id]?.channels.some((c) => unread.has(c.id) && !isMutedNow(prefs, c.id))).map((g) => g.id))}
+        muted={new Set(servers.filter((g) => isMutedNow(prefs, g.id)).map((g) => g.id))}
         onAdd={() => setModal('add-server')}
       />
       {view.kind === 'control' ? (
@@ -402,7 +480,8 @@ export function Shell({ me, isOperator, onMeChange, onSignOut }: { me: PublicUse
             onMenu={(x, y) => openGroupMenu(server.id, x, y)}
             onChannelMenu={openChannelMenu}
             unread={unread}
-            mutedChannels={new Set(muted.channels)}
+            mutedChannels={new Set(server.channels.filter((c) => isMutedNow(prefs, c.id)).map((c) => c.id))}
+            hideMuted={prefs.hideMuted.includes(server.id)}
           />
         ) : (
           <DmSidebar data={data} dms={dms} activeId={view.kind === 'dms' ? view.channelId : null} onSelect={(id) => setView({ kind: 'dms', channelId: id })} />
@@ -433,6 +512,7 @@ export function Shell({ me, isOperator, onMeChange, onSignOut }: { me: PublicUse
             channel={channel}
             title={channel.kind === 'dm' ? dmPeer?.displayName ?? 'Direct message' : `# ${channel.name}`}
             messages={messages[channel.id]}
+            nicknames={server && channel.serverId === server.id ? Object.fromEntries(server.members.filter((m) => m.nickname).map((m) => [m.id, m.nickname!])) : undefined}
             typing={typing[channel.id]?.name}
             onLoad={() => loadMessages(channel.id)}
             onCall={dmPeer ? () => calls.callUser(dmPeer, online.has(dmPeer.id), channel.id) : undefined}
@@ -449,6 +529,14 @@ export function Shell({ me, isOperator, onMeChange, onSignOut }: { me: PublicUse
       )}
 
       {menu && <ContextMenu title={menu.title} items={menu.items} x={menu.x} y={menu.y} onClose={() => setMenu(null)} />}
+      {nicknameFor && servers.some((x) => x.id === nicknameFor) && (
+        <NicknameModal
+          server={servers.find((x) => x.id === nicknameFor)!}
+          current={details[nicknameFor]?.members.find((m) => m.id === me.id)?.nickname ?? ''}
+          displayName={me.displayName}
+          onClose={() => setNicknameFor(null)}
+        />
+      )}
       {groupSettings && servers.some((x) => x.id === groupSettings) && (
         <GroupSettingsModal server={servers.find((x) => x.id === groupSettings)!} onClose={() => setGroupSettings(null)} />
       )}

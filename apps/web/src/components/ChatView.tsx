@@ -11,6 +11,8 @@ export function ChatView(props: {
   channel: Channel;
   title: string;
   messages?: Message[];
+  /** Group nicknames by user id */
+  nicknames?: Record<string, string>;
   typing?: string;
   onLoad: () => void;
   onCall?: () => void;
@@ -69,7 +71,7 @@ export function ChatView(props: {
               {!grouped && <Avatar user={m.author} />}
               <div>
                 {!grouped && (
-                  <div className="msg-head"><strong>{m.author.displayName}</strong> <time>{time(m.createdAt)}</time></div>
+                  <div className="msg-head"><strong title={props.nicknames?.[m.author.id] ? m.author.displayName : undefined}>{props.nicknames?.[m.author.id] ?? m.author.displayName}</strong> <time>{time(m.createdAt)}</time></div>
                 )}
                 <p>{m.content}</p>
               </div>

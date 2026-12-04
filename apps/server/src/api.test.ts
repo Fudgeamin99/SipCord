@@ -188,6 +188,19 @@ describe('SipCord API', () => {
     expect((await api(`/api/servers/${g.id}/channels/${last.id}`, { method: 'DELETE', token: alice.token })).status).toBe(400);
   });
 
+  it('lets members set a nickname for one group', async () => {
+    const g = (await api('/api/servers', { token: alice.token, body: { name: 'Nicknames', template: 'empty' } })).body.server;
+    await api(`/api/invites/${g.inviteCode}/join`, { token: bob.token, body: {} });
+    const sa = await socketFor(alice.token);
+    const evt = next<any>(sa, 'member:nickname');
+    expect((await api(`/api/servers/${g.id}/me`, { method: 'PATCH', token: bob.token, body: { nickname: '  Bobby  ' } })).body.nickname).toBe('Bobby');
+    expect(await evt).toMatchObject({ userId: bob.user.id, nickname: 'Bobby' });
+    const detail = (await api(`/api/servers/${g.id}`, { token: alice.token })).body.server;
+    expect(detail.members.find((m: any) => m.id === bob.user.id).nickname).toBe('Bobby');
+    expect((await api(`/api/servers/${g.id}/me`, { method: 'PATCH', token: bob.token, body: { nickname: '' } })).body.nickname).toBeNull();
+    expect((await api(`/api/servers/${g.id}/me`, { method: 'PATCH', token: bob.token, body: { nickname: 'x'.repeat(33) } })).status).toBe(400);
+  });
+
   it('lets only the owner delete a group', async () => {
     const g = (await api('/api/servers', { token: alice.token, body: { name: 'Short-lived', template: 'friends' } })).body.server;
     await api(`/api/invites/${g.inviteCode}/join`, { token: bob.token, body: {} });

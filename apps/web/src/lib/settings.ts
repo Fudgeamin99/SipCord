@@ -127,22 +127,37 @@ export function wipeAssigned(serverId: string) {
   localStorage.setItem(ASSIGNED_KEY, JSON.stringify(all));
 }
 
-/** Groups and channels this person muted: no unread marks for them. Kept on this device only. */
-export interface MutedPrefs {
-  groups: string[];
-  channels: string[];
+/**
+ * Per-device chat preferences: muted groups/channels (until a time, or -1 for "until I turn it back on"),
+ * desktop notifications per group, and groups whose muted channels are hidden.
+ */
+export interface ChatPrefs {
+  mutedUntil: Record<string, number>;
+  notify: Record<string, 'all' | 'nothing'>;
+  hideMuted: string[];
 }
-const MUTED_KEY = 'sipcord.muted';
+const PREFS_KEY = 'sipcord.chatPrefs';
+const OLD_MUTED_KEY = 'sipcord.muted';
 
-export function loadMuted(): MutedPrefs {
+export function loadChatPrefs(): ChatPrefs {
+  const empty: ChatPrefs = { mutedUntil: {}, notify: {}, hideMuted: [] };
   try {
-    const v = JSON.parse(localStorage.getItem(MUTED_KEY) ?? '{}');
-    return { groups: Array.isArray(v.groups) ? v.groups : [], channels: Array.isArray(v.channels) ? v.channels : [] };
+    const v = JSON.parse(localStorage.getItem(PREFS_KEY) ?? 'null');
+    if (v) return { mutedUntil: v.mutedUntil ?? {}, notify: v.notify ?? {}, hideMuted: Array.isArray(v.hideMuted) ? v.hideMuted : [] };
+    // Earlier versions stored plain lists of muted ids.
+    const old = JSON.parse(localStorage.getItem(OLD_MUTED_KEY) ?? '{}');
+    for (const id of [...(old.groups ?? []), ...(old.channels ?? [])]) empty.mutedUntil[id] = -1;
   } catch {
-    return { groups: [], channels: [] };
+    /* start fresh */
   }
+  return empty;
 }
 
-export function saveMuted(m: MutedPrefs) {
-  localStorage.setItem(MUTED_KEY, JSON.stringify(m));
+export function saveChatPrefs(p: ChatPrefs) {
+  localStorage.setItem(PREFS_KEY, JSON.stringify(p));
 }
+
+export const isMutedNow = (p: ChatPrefs, id: string) => {
+  const until = p.mutedUntil[id];
+  return until === -1 || (until !== undefined && until > Date.now());
+};

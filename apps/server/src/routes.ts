@@ -50,7 +50,7 @@ async function serverDetail(serverId: string): Promise<ServerDetail | null> {
   return {
     ...serverSummary(s),
     channels: s.channels.map((c) => toChannel(c)),
-    members: s.members.map((m) => ({ ...toPublicUser(m.user), role: m.role as ServerMember['role'] })),
+    members: s.members.map((m) => ({ ...toPublicUser(m.user), role: m.role as ServerMember['role'], nickname: m.nickname })),
   };
 }
 
@@ -259,6 +259,17 @@ export function registerRoutes(app: FastifyInstance, rt: Realtime) {
       const server = await db.server.update({ where: { id: req.params.id }, data: { inviteCode: newInviteCode() } });
       rt.toServer(server.id, 'server:updated', serverSummary(server));
       return { server: serverSummary(server) };
+    });
+
+    // Anyone in a group can set the name they're shown with there (empty clears it).
+    auth.patch<{ Params: { id: string } }>('/api/servers/:id/me', async (req, reply) => {
+      const body = z.object({ nickname: z.string().trim().max(32) }).safeParse(req.body);
+      if (!body.success) return reply.code(400).send({ error: 'Nickname can be up to 32 characters.' });
+      if (!(await roleIn(req.userId, req.params.id))) return reply.code(404).send({ error: 'You are not in this group.' });
+      const nickname = body.data.nickname || null;
+      await db.member.update({ where: { userId_serverId: { userId: req.userId, serverId: req.params.id } }, data: { nickname } });
+      rt.toServer(req.params.id, 'member:nickname', { serverId: req.params.id, userId: req.userId, nickname });
+      return { nickname };
     });
 
     // Anyone but the owner can leave a group. (The owner deletes it instead.)

@@ -16,12 +16,14 @@ export function ChannelSidebar(props: {
   onChannelMenu: (c: Channel, x: number, y: number) => void;
   unread: Set<string>;
   mutedChannels: Set<string>;
+  hideMuted: boolean;
 }) {
   const { server, data } = props;
   const isOwner = server.ownerId === data.me.id;
   const [copied, setCopied] = useState(false);
-  const text = server.channels.filter((c) => c.kind === 'text');
-  const voice = server.channels.filter((c) => c.kind === 'voice');
+  const shown = (c: Channel) => !props.hideMuted || !props.mutedChannels.has(c.id) || c.id === props.activeChannelId;
+  const text = server.channels.filter((c) => c.kind === 'text' && shown(c));
+  const voice = server.channels.filter((c) => c.kind === 'voice' && shown(c));
 
   async function addChannel(kind: 'text' | 'voice') {
     const name = window.prompt(kind === 'text' ? 'New text channel name' : 'New voice channel name');
