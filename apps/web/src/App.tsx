@@ -6,15 +6,19 @@ import { Shell } from './components/Shell';
 
 export function App() {
   const [me, setMe] = useState<PublicUser | null>(null);
+  const [isOperator, setIsOperator] = useState(false);
   const [checking, setChecking] = useState(!!getToken());
 
   useEffect(() => {
-    if (!getToken()) return;
-    api<{ user: PublicUser }>('/api/me')
-      .then((r) => setMe(r.user))
+    if (!getToken() || me) return;
+    api<{ user: PublicUser; isOperator?: boolean }>('/api/me')
+      .then((r) => {
+        setMe(r.user);
+        setIsOperator(!!r.isOperator);
+      })
       .catch(() => setToken(null))
       .finally(() => setChecking(false));
-  }, []);
+  }, [me]);
 
   if (checking) return <div className="splash">SipCord</div>;
   if (!me) {
@@ -23,6 +27,7 @@ export function App() {
         onSignedIn={(token, user) => {
           setToken(token);
           setMe(user);
+          api<{ isOperator?: boolean }>('/api/me').then((r) => setIsOperator(!!r.isOperator)).catch(() => {});
         }}
       />
     );
@@ -30,10 +35,12 @@ export function App() {
   return (
     <Shell
       me={me}
+      isOperator={isOperator}
       onMeChange={setMe}
       onSignOut={() => {
         setToken(null);
         setMe(null);
+        setIsOperator(false);
       }}
     />
   );

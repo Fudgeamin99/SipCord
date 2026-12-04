@@ -16,6 +16,10 @@ model User {
   /// The SIP password itself never leaves the user's device.
   publicSipUri String?
   createdAt    DateTime        @default(now())
+  /// Set by the server operator to block the account.
+  suspendedAt  DateTime?
+  /// Bumped to sign the user out everywhere (old tokens stop working).
+  tokenVersion Int             @default(0)
   memberships  Member[]
   messages     Message[]
   ownedServers Server[]        @relation("owner")
@@ -93,4 +97,10 @@ model PendingSipWipe {
   createdAt DateTime @default(now())
 
   @@id([userId, serverId])
+}
+
+/// Server-wide switches the operator controls from the control panel.
+model Setting {
+  key   String @id
+  value String
 }

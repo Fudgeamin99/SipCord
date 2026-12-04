@@ -2,7 +2,8 @@ import crypto from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { Channel, ServerDetail, ServerMember, ServerSummary } from '@app/shared';
-import { DUMMY_HASH, checkPassword, hashPassword, requireUser, signToken } from './auth';
+import { DUMMY_HASH, checkPassword, hashPassword, isOperatorEmail, requireUser, signToken } from './auth';
+import { registerOperatorRoutes, signupsOpen } from './operator';
 import { channelForUser, isMember, roleIn, sharesSpace } from './access';
 import { db } from './db';
 import { toChannel, toMessage, toPublicUser } from './mappers';
@@ -65,6 +66,9 @@ export function registerRoutes(app: FastifyInstance, rt: Realtime) {
   app.post('/api/auth/register', { config: { rateLimit: { max: 5, timeWindow: '10 minutes' } } }, async (req, reply) => {
     const body = credentials.extend({ displayName: z.string().trim().min(1).max(40) }).safeParse(req.body);
     if (!body.success) return reply.code(400).send({ error: body.error.issues[0].message });
+    if (!isOperatorEmail(body.data.email) && !(await signupsOpen())) {
+      return reply.code(403).send({ error: 'New sign-ups are closed on this server.' });
+    }
     const exists = await db.user.findUnique({ where: { email: body.data.email } });
     if (exists) return reply.code(409).send({ error: 'That email already has an account.' });
     const user = await db.user.create({
@@ -74,7 +78,7 @@ export function registerRoutes(app: FastifyInstance, rt: Realtime) {
         passwordHash: await hashPassword(body.data.password),
       },
     });
-    return { token: signToken(user.id), user: toPublicUser(user) };
+    return { token: signToken(user), user: toPublicUser(user) };
   });
 
   app.post('/api/auth/login', { config: { rateLimit: { max: 10, timeWindow: '5 minutes' } } }, async (req, reply) => {
@@ -85,7 +89,8 @@ export function registerRoutes(app: FastifyInstance, rt: Realtime) {
     if (!user || !valid) {
       return reply.code(401).send({ error: 'Wrong email or password.' });
     }
-    return { token: signToken(user.id), user: toPublicUser(user) };
+    if (user.suspendedAt) return reply.code(403).send({ error: 'This account is suspended. Contact whoever runs this server.' });
+    return { token: signToken(user), user: toPublicUser(user) };
   });
 
   // ---- LiveKit webhooks (signed with the LiveKit API secret) ------------------
@@ -101,11 +106,12 @@ export function registerRoutes(app: FastifyInstance, rt: Realtime) {
   // ---- Everything below needs a signed-in user -----------------------------
   app.register(async (auth) => {
     auth.addHook('preHandler', requireUser);
+    registerOperatorRoutes(auth, rt);
 
     auth.get('/api/me', async (req, reply) => {
       const user = await db.user.findUnique({ where: { id: req.userId } });
       if (!user) return reply.code(401).send({ error: 'Sign in again.' });
-      return { user: toPublicUser(user), email: user.email };
+      return { user: toPublicUser(user), email: user.email, isOperator: isOperatorEmail(user.email) };
     });
 
     auth.patch('/api/me', async (req, reply) => {

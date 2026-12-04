@@ -45,6 +45,31 @@ export class VoiceBridge {
     this.webhooks = new WebhookReceiver(c.apiKey, c.apiSecret);
   }
 
+  stats() {
+    let sip = 0;
+    let app = 0;
+    let rooms = 0;
+    for (const m of this.members.values()) {
+      if (m.size) rooms++;
+      for (const v of m.values()) v.via === 'sip' ? sip++ : app++;
+    }
+    return { voiceRooms: rooms, sipVoiceUsers: sip, appVoiceUsers: app };
+  }
+
+  /** Can the server reach the voice server right now? */
+  async check(): Promise<{ ok: boolean; error?: string }> {
+    if (!this.rooms) return { ok: false, error: 'Not set up' };
+    try {
+      await Promise.race([
+        this.rooms.listRooms(),
+        new Promise((_, rej) => setTimeout(() => rej(new Error('No answer within 3 seconds')), 3000)),
+      ]);
+      return { ok: true };
+    } catch (e) {
+      return { ok: false, error: (e as Error).message.slice(0, 200) };
+    }
+  }
+
   get sipEnabled() {
     return this.enabled && !!config.livekit.sipDomain;
   }

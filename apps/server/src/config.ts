@@ -23,6 +23,8 @@ export const config = {
     /** Require SRTP on SIP legs into voice channels (recommended once your SBC/PBX supports it). */
     requireSrtp: process.env.LIVEKIT_SIP_REQUIRE_SRTP === 'true',
   },
+  /** Email addresses of the people who run this SipCord server and may open the control panel. */
+  operatorEmails: list(process.env.OPERATOR_EMAILS).map((e) => e.toLowerCase()),
   rateLimitPerMinute: Number(process.env.RATE_LIMIT_PER_MINUTE ?? 300),
 };
 
