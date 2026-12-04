@@ -2,7 +2,8 @@
 # No .env file and no build step: it pulls ready-made images.
 #
 # 1. Change the six values in SETTINGS below. Nothing else needs editing.
-# 2. Make each secret long and random, e.g. from a password manager (letters and numbers only).
+# 2. Make each password at least 32 characters, random, letters and numbers only
+#    (e.g. from a password manager). Shorter ones stop the server from starting.
 # 3. On your router, forward these ports to the NAS:
 #      TCP 80, 443, 7881   UDP 50000-50200   TCP+UDP 3478   UDP 49160-49200
 #      and for SIP voice:  TCP+UDP 5060      UDP 10000-10200
@@ -14,7 +15,7 @@
 x-settings:
   domain: &domain "chat.example.com"            # your domain
   operator: &operator "you@example.com"         # your email: this account gets the server control panel
-  db_password: &db_password "CHANGE-ME-database-password-1"
+  db_password: &db_password "CHANGE-ME-at-least-32-random-letters-and-numbers-1"
   jwt_secret: &jwt_secret "CHANGE-ME-at-least-32-random-letters-and-numbers-2"
   turn_secret: &turn_secret "CHANGE-ME-at-least-32-random-letters-and-numbers-3"
   voice_secret: &voice_secret "CHANGE-ME-at-least-32-random-letters-and-numbers-4"
@@ -56,7 +57,7 @@ services:
           empty_timeout: 60
           max_participants: 100
         EOF
-        cat > /cfg/sip.yaml <<EOF
+        cat > /cfg/config.yaml <<EOF
         api_key: sipcord
         api_secret: "$${VOICE_SECRET}"
         ws_url: ws://127.0.0.1:7880
@@ -124,6 +125,8 @@ services:
     environment:
       SIPCORD_DOMAIN: *domain
     ports: ["80:80", "443:443"]
+    # Some NAS systems give containers a broken DNS setting; use public DNS for getting certificates.
+    dns: [1.1.1.1, 8.8.8.8]
     volumes: [caddydata:/data]
     extra_hosts: ["host.docker.internal:host-gateway"]
 
@@ -159,9 +162,8 @@ services:
     depends_on:
       livekit: { condition: service_started }
       setup: { condition: service_completed_successfully }
-    environment:
-      SIP_CONFIG_FILE: /cfg/sip.yaml
-    volumes: [config:/cfg:ro]
+    # The SIP gateway reads /sip/config.yaml.
+    volumes: [config:/sip:ro]
 
 volumes:
   config:
